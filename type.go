@@ -4,35 +4,38 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 )
 
 // ======================== entry ========================
 type typeEntry[T any] struct {
 	// pos 是一个递增值
-	// 初始化时，给每个编号，从0开始，直到cap
+	// 初始化时，给每个 typeEntry 编号，从0开始，直到 mark+1
 	// push时，先检测 pos == tail，再 CAS(tail+1)预约该位置
 	// 预约成功后，写入数据，最后通过pos = tail+1 发布
 	// pop时，先检测 pos == head+1,（+1是因为push写入把pos+1发布），
 	// 再 CAS(head+1)预约该位置，取出数据，
 	// 最后通过 pos = head+mark+1 发布,(+mark+1是下一轮push时tail==pos位置)
-	pos   uint64
+	pos   atomic.Uint64
 	value T
 }
 
 // ------------------------ LockFree ------------------------
 
 // Type[T] 是一个无锁环形缓冲区队列的实现。
+// 采用了双指针（tail, head）+ 环形缓冲区的方式实现。
+// 使用版本号（pos）来确保数据的一致性。
 type Type[T any] struct {
 	once sync.Once
 
 	cap  uint64 // 队列实际容量
 	mask uint64 // 2^n-1 > cap, 用于取模计算
 
-	tail atomic.Uint64 // 指向下次写入数据的位置 (tail & mod)
-	_    [cacheLineSize - unsafe.Sizeof(atomic.Uint64{})]byte
-	head atomic.Uint64 // 指向下次读取数据的位置 (head & mod)
-	_    [cacheLineSize - unsafe.Sizeof(atomic.Uint64{})]byte
+	// 独占缓存行，避免伪共享
+	_    cacheLinePad
+	tail atomic.Uint64 // 指向下次写入数据的位置 (tail & mask)
+	_    cacheLinePad
+	head atomic.Uint64 // 指向下次读取数据的位置 (head & mask)
+	_    cacheLinePad
 
 	// 环形缓冲区存储区。
 	//
@@ -42,10 +45,10 @@ type Type[T any] struct {
 	//
 	// 槽位状态语义：
 	//   - tail == e.pos: 槽位为空（可 Push，对 Pop 表示队列为空）
-	//   - tail < e.pos: 槽位已占用（可 Pop，对 Push 表示队列已满）
+	//   - head+1 == e.pos: 槽位已占用（可 Pop，对 Push 表示队列已满）
 	// 状态转换规则：
-	//   - 只有 Push 能将槽位从 e.pos 变为非 e.pos+1
-	//   - 只有 Pop 能将槽位从 e.pos+1 变为 e.pos+mark+1
+	//   - 只有 Push 能将槽位从 e.pos 变为 e.pos+1
+	//   - 只有 Pop 能将槽位从 e.pos+1 变为 e.pos+(mark+1)
 	entries []typeEntry[T]
 }
 
@@ -69,9 +72,9 @@ func (q *Type[T]) lazyInit(cap int) {
 		q.mask = mask
 		q.entries = make([]typeEntry[T], mask+1)
 		for i := range q.entries {
-			q.entries[i].pos = uint64(i)
+			q.entries[i].pos.Store(uint64(i))
 		}
-		atomic.StoreUint64(&q.cap, uint64(cap))
+		q.cap = uint64(cap)
 	})
 }
 
@@ -109,12 +112,13 @@ func (q *Type[T]) Push(val T) bool {
 			return false // 队列已满。
 		}
 		slot = &q.entries[tail&q.mask]
-		slotPos := atomic.LoadUint64(&slot.pos)
+		slotPos := slot.pos.Load()
 		if slotPos == tail {
 			if q.tail.CompareAndSwap(tail, tail+1) {
 				break
 			}
 		}
+		// 槽位不可以，让出时间片
 		runtime.Gosched()
 
 		// dif := int64(slotPos) - int64(tail)
@@ -131,7 +135,7 @@ func (q *Type[T]) Push(val T) bool {
 		// runtime.Gosched()
 	}
 	slot.value = val
-	atomic.StoreUint64(&slot.pos, tail+1)
+	slot.pos.Store(tail + 1)
 	return true
 }
 
@@ -148,7 +152,7 @@ func (q *Type[T]) Pop() (val T, ok bool) {
 			return zero, false // 队列为空。
 		}
 		slot = &q.entries[head&q.mask]
-		slotPos := atomic.LoadUint64(&slot.pos)
+		slotPos := slot.pos.Load()
 		if slotPos == head+1 {
 			if q.head.CompareAndSwap(head, head+1) {
 				break
@@ -173,7 +177,7 @@ func (q *Type[T]) Pop() (val T, ok bool) {
 	var zero T
 	val = slot.value
 	slot.value = zero
-	atomic.StoreUint64(&slot.pos, head+q.mask+1)
+	slot.pos.Store(head + q.mask + 1)
 	return val, true
 }
 
@@ -202,7 +206,7 @@ func (q *Type[T]) BatchPush(vals ...T) (n int, err error) {
 	for i := 0; i < available; i++ {
 		curPos := tail + uint64(i)
 		slot := &q.entries[curPos&mask]
-		if atomic.LoadUint64(&slot.pos) != curPos {
+		if slot.pos.Load() != curPos {
 			available = i
 			break
 		}
@@ -219,7 +223,7 @@ func (q *Type[T]) BatchPush(vals ...T) (n int, err error) {
 		curPos := tail + uint64(i)
 		slot := &q.entries[curPos&mask]
 		slot.value = vals[i]
-		atomic.StoreUint64(&slot.pos, curPos+1)
+		slot.pos.Store(curPos + 1)
 	}
 	return available, nil
 }
@@ -246,7 +250,7 @@ func (q *Type[T]) BatchPop(count int) []T {
 	for i := 0; i < available; i++ {
 		curPos := head + uint64(i)
 		slot := &q.entries[curPos&mask]
-		if atomic.LoadUint64(&slot.pos) != curPos+1 {
+		if slot.pos.Load() != curPos+1 {
 			available = i
 			break
 		}
@@ -263,7 +267,7 @@ func (q *Type[T]) BatchPop(count int) []T {
 		slot := &q.entries[curPos&mask]
 		result[i] = slot.value
 		slot.value = zero
-		atomic.StoreUint64(&slot.pos, curPos+q.mask+1)
+		slot.pos.Store(curPos + q.mask + 1)
 	}
 	return result
 }
@@ -272,12 +276,12 @@ func (q *Type[T]) BatchPop(count int) []T {
 func (q *Type[T]) Head() (val T, ok bool) {
 	head := q.head.Load()
 	slot := &q.entries[head&q.mask]
-	slotPos := atomic.LoadUint64(&slot.pos)
-	if int64(slotPos) == int64(head+1) {
+	slotPos := slot.pos.Load()
+	if slotPos == head+1 {
 		return slot.value, true
 	}
 	var zero T
-	return zero, true
+	return zero, false
 }
 
 // Head 返回队列尾部元素
@@ -290,52 +294,57 @@ func (q *Type[T]) Tail() (val T, ok bool) {
 	}
 	lastPos := tail - 1
 	slot := &q.entries[lastPos&q.mask]
-	slotPos := atomic.LoadUint64(&slot.pos)
-	if int64(slotPos) == int64(lastPos+1) {
+	slotPos := slot.pos.Load()
+	if slotPos == lastPos+1 {
 		return slot.value, true
 	}
 	var zero T
-	return zero, true
+	return zero, false
 }
 
 // Clean 清空队列
 func (q *Type[T]) Clean() {
+	var head, tail uint64
 	for {
-		tail := q.tail.Load()
-		head := q.head.Load()
+		tail = q.tail.Load()
+		head = q.head.Load()
 		if head == tail {
 			return // 队列为空。
 		}
-		size := int(tail - head)
-		if !q.head.CompareAndSwap(head, tail) {
-			continue
+		if q.head.CompareAndSwap(head, tail) {
+			break
 		}
-		var zero T
-		for i := 0; i < size; i++ {
-			curPos := head + uint64(i)
-			slot := &q.entries[curPos&q.mask]
-			slot.value = zero
-			atomic.StoreUint64(&slot.pos, curPos+q.mask+1)
-		}
+	}
+	var zero T
+	for i := head; i < tail; i++ {
+		slot := &q.entries[i&q.mask]
+		slot.value = zero
+		slot.pos.Store(i + q.mask + 1)
 	}
 }
 
 // All 返回队列所有元素，并发读写影响性能
 func (q *Type[T]) All() []T {
-	tail := q.tail.Load()
-	head := q.head.Load()
-	lenght := tail - head
-	if lenght == 0 {
-		return nil // 队列为空。
-	}
-	result := make([]T, 0, lenght)
-
-	for i := uint64(0); i < lenght; i++ {
-		curPos := head + i
-		slot := &q.entries[curPos&q.mask]
-		if int64(atomic.LoadUint64(&slot.pos)) == int64(curPos+1) {
+	for {
+		tail := q.tail.Load()
+		head := q.head.Load()
+		if head == tail {
+			return nil // 队列为空。
+		}
+		result := make([]T, 0, tail-head)
+		for i := head; i < tail; i++ {
+			slot := &q.entries[i&q.mask]
+			if slot.pos.Load() != i+1 {
+				// 并发写入未完成，终止
+				break
+			}
 			result = append(result, slot.value)
 		}
+		// 如果头部或者尾部已改变，则说明并发读写，重新获取
+		newHead, newTail := q.head.Load(), q.tail.Load()
+		if newHead != head || newTail != tail {
+			continue
+		}
+		return result
 	}
-	return result
 }
