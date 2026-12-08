@@ -1,5 +1,7 @@
 package queue
 
+import "errors"
+
 const (
 	// DefaultCap 是未提供容量时的默认队列容量。
 	// 选择2的幂次是为了高效的取模运算。
@@ -10,6 +12,11 @@ const (
 
 	cacheLineSize = 64
 )
+
+var errLockFreeFull error = errors.New("LockFree: queue full")
+var errBatchCASFail error = errors.New("LockFree: concurrent batch CAS failed")
+
+type cacheLinePad [cacheLineSize]byte
 
 // kfifo 返回 2^n-1，其中 2^n >= u，用于环形缓冲区的取模计算。
 // 此位操作技术将值向上取整到下一个2的幂次减1，

@@ -1,15 +1,10 @@
 package queue
 
 import (
-	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 )
-
-var errLockFreeFull error = errors.New("LockFree: queue full")
-var errBatchCASFail error = errors.New("LockFree: concurrent batch CAS failed")
 
 // ------------------------ LockFree ------------------------
 
@@ -20,10 +15,11 @@ type LockFree struct {
 	cap  uint64 // 队列实际容量
 	mask uint64 // 2^n-1 > cap, 用于取模计算
 
+	_    cacheLinePad
 	tail atomic.Uint64 // 指向下次写入数据的位置 (tail & mod)
-	_    [cacheLineSize - unsafe.Sizeof(atomic.Uint64{})]byte
+	_    cacheLinePad
 	head atomic.Uint64 // 指向下次读取数据的位置 (head & mod)
-	_    [cacheLineSize - unsafe.Sizeof(atomic.Uint64{})]byte
+	_    cacheLinePad
 
 	// 环形缓冲区存储区。
 	//
@@ -68,7 +64,7 @@ func (q *LockFree) lazyInit(cap int) {
 
 		q.data = make([]eface, mask+1)
 		q.mask = mask
-		atomic.StoreUint64(&q.cap, uint64(cap))
+		q.cap = uint64(cap)
 	})
 }
 
@@ -77,7 +73,7 @@ func (q *LockFree) Cap() int {
 	return int(q.cap)
 }
 
-// Size 返回队列元素个数
+// Len 返回队列元素个数
 func (q *LockFree) Len() int {
 	tail := q.tail.Load()
 	head := q.head.Load()
@@ -106,18 +102,14 @@ func (q *LockFree) Push(val any) bool {
 			return false // 队列已满。
 		}
 		slot = &q.data[tail&q.mask]
-		// 如果 typ != nil，表示 Pop 仍在清理此槽位。
-		if atomic.LoadPointer(&slot.typ) != nil {
-			runtime.Gosched()
-			continue
-		}
-		if q.tail.CompareAndSwap(tail, tail+1) {
-			break
+		if atomic.LoadPointer(&slot.typ) == nil {
+			if q.tail.CompareAndSwap(tail, tail+1) {
+				break
+			}
 		}
 		runtime.Gosched()
 	}
 	tmp := newEface(val)
-	// 先写入 data，然后发布 typ 作为存储屏障，
 	atomic.StorePointer(&slot.data, tmp.data)
 	atomic.StorePointer(&slot.typ, tmp.typ)
 	return true
@@ -135,17 +127,13 @@ func (q *LockFree) Pop() (val any, ok bool) {
 			return nil, false // 队列为空。
 		}
 		slot = &q.data[head&q.mask]
-		if atomic.LoadPointer(&slot.typ) == nil {
-			runtime.Gosched()
-			continue
-		}
-		if q.head.CompareAndSwap(head, head+1) {
-			break
+		if atomic.LoadPointer(&slot.typ) != nil {
+			if q.head.CompareAndSwap(head, head+1) {
+				break
+			}
 		}
 		runtime.Gosched()
 	}
-	// 我们先清除 data，然后通过原子写入 typ 来发布我们
-	// 已完成此槽位使用的信号。
 	data := atomic.SwapPointer(&slot.data, nil)
 	typ := atomic.SwapPointer(&slot.typ, nil)
 	val = newAny(typ, data)
@@ -334,22 +322,21 @@ func (q *LockFree) Tail() (val any, ok bool) {
 
 // Clean 清空队列
 func (q *LockFree) Clean() {
+	var head, tail uint64
 	for {
-		tail := q.tail.Load()
-		head := q.head.Load()
-		mask := q.mask
+		tail = q.tail.Load()
+		head = q.head.Load()
 		if head == tail {
 			return // 队列为空。
 		}
-		size := int(tail - head)
-		if !q.head.CompareAndSwap(head, tail) {
-			continue
+		if q.head.CompareAndSwap(head, tail) {
+			break
 		}
-		for i := 0; i < size; i++ {
-			slot := &q.data[(head+uint64(i))&mask]
-			atomic.StorePointer(&slot.data, nil)
-			atomic.StorePointer(&slot.typ, nil)
-		}
+	}
+	for i := head; i < tail; i++ {
+		slot := &q.data[i&q.mask]
+		atomic.StorePointer(&slot.data, nil)
+		atomic.StorePointer(&slot.typ, nil)
 	}
 }
 
@@ -362,11 +349,10 @@ func (q *LockFree) All() []any {
 		if head == tail {
 			return nil // 队列为空。
 		}
-		size := int(tail - head)
-		result := make([]any, 0, size)
+		result := make([]any, 0, tail-head)
 
-		for i := 0; i < size; i++ {
-			slot := &q.data[(head+uint64(i))&mask]
+		for i := head; i < tail; i++ {
+			slot := &q.data[i&mask]
 			typ := atomic.LoadPointer(&slot.typ)
 			data := atomic.LoadPointer(&slot.data)
 			if typ == nil {
@@ -375,7 +361,6 @@ func (q *LockFree) All() []any {
 			}
 			result = append(result, newAny(typ, data))
 		}
-
 		// 如果头部或者尾部已改变，则说明并发读写，重新获取
 		newHead, newTail := q.head.Load(), q.tail.Load()
 		if newHead != head || newTail != tail {
