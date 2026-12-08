@@ -74,14 +74,11 @@ func (q *LockFree) lazyInit(cap int) {
 
 // Cap 返回队列最大容量
 func (q *LockFree) Cap() int {
-	if q.notInit() {
-		return 0
-	}
 	return int(q.cap)
 }
 
 // Size 返回队列元素个数
-func (q *LockFree) Size() int {
+func (q *LockFree) Len() int {
 	tail := q.tail.Load()
 	head := q.head.Load()
 	return int(tail - head)
@@ -99,60 +96,60 @@ func (q *LockFree) Full() bool {
 
 // Push 是一个无锁队列的入队方法
 func (q *LockFree) Push(val any) bool {
-	q.lazyInit(0)
-
-	tmp := newEface(val)
+	q.lazyInit(DefaultCap)
+	var head, tail uint64
+	var slot *eface
 	for {
-		tail := q.tail.Load()
-		head := q.head.Load()
+		tail = q.tail.Load()
+		head = q.head.Load()
 		if tail-head >= q.cap {
 			return false // 队列已满。
 		}
-		slot := &q.data[tail&q.mask]
-
+		slot = &q.data[tail&q.mask]
 		// 如果 typ != nil，表示 Pop 仍在清理此槽位。
-		typ := atomic.LoadPointer(&slot.typ)
-		if typ != nil {
+		if atomic.LoadPointer(&slot.typ) != nil {
 			runtime.Gosched()
 			continue
 		}
 		if q.tail.CompareAndSwap(tail, tail+1) {
-			// 先写入 data，然后发布 typ 作为存储屏障，
-			atomic.StorePointer(&slot.data, tmp.data)
-			atomic.StorePointer(&slot.typ, tmp.typ)
-			return true
+			break
 		}
 		runtime.Gosched()
 	}
+	tmp := newEface(val)
+	// 先写入 data，然后发布 typ 作为存储屏障，
+	atomic.StorePointer(&slot.data, tmp.data)
+	atomic.StorePointer(&slot.typ, tmp.typ)
+	return true
 }
 
 // Pop 是一个无锁队列的出队操作方法
 // 它从队列中取出一个元素，如果队列为空则返回 (nil, false)
-func (q *LockFree) Pop() (any, bool) {
+func (q *LockFree) Pop() (val any, ok bool) {
+	var head, tail uint64
+	var slot *eface
 	for {
-		tail := q.tail.Load()
-		head := q.head.Load()
+		tail = q.tail.Load()
+		head = q.head.Load()
 		if head == tail {
 			return nil, false // 队列为空。
 		}
-		slot := &q.data[head&q.mask]
-		typ := atomic.LoadPointer(&slot.typ)
-		data := atomic.LoadPointer(&slot.data)
-		if typ == nil {
+		slot = &q.data[head&q.mask]
+		if atomic.LoadPointer(&slot.typ) == nil {
 			runtime.Gosched()
 			continue
 		}
 		if q.head.CompareAndSwap(head, head+1) {
-			// 我们先清除 data，然后通过原子写入 typ 来发布我们
-			// 已完成此槽位使用的信号。
-			atomic.StorePointer(&slot.data, nil)
-			atomic.StorePointer(&slot.typ, nil)
-
-			val := newAny(typ, data)
-			return val, true
+			break
 		}
 		runtime.Gosched()
 	}
+	// 我们先清除 data，然后通过原子写入 typ 来发布我们
+	// 已完成此槽位使用的信号。
+	data := atomic.SwapPointer(&slot.data, nil)
+	typ := atomic.SwapPointer(&slot.typ, nil)
+	val = newAny(typ, data)
+	return val, true
 }
 
 // PushBetch 是一个批量尽可能推入方法
@@ -162,7 +159,7 @@ func (q *LockFree) BatchPush(vals ...any) (int, error) {
 	if len(vals) < 1 {
 		return 0, nil
 	}
-	q.lazyInit(0)
+	q.lazyInit(DefaultCap)
 
 	tail := q.tail.Load()
 	head := q.head.Load()
@@ -274,21 +271,18 @@ func (q *LockFree) BatchPop(count int) []any {
 		return nil
 	}
 
-	result := make([]any, available)
-	actual := 0
+	result := make([]any, 0, available)
 	for i := 0; i < available; i++ {
 		slot := &q.data[(head+uint64(i))&mask]
 		data := atomic.SwapPointer(&slot.data, nil)
 		typ := atomic.SwapPointer(&slot.typ, nil)
-		result[i] = newAny(typ, data)
-		actual++
+		result = append(result, newAny(typ, data))
 	}
-	result = result[:actual]
 	return result
 }
 
 // Head 返回队列头部元素
-func (q *LockFree) Head() (any, bool) {
+func (q *LockFree) Head() (val any, ok bool) {
 	for {
 		tail := q.tail.Load()
 		head := q.head.Load()
@@ -313,7 +307,7 @@ func (q *LockFree) Head() (any, bool) {
 }
 
 // Head 返回队列尾部元素
-func (q *LockFree) Tail() (any, bool) {
+func (q *LockFree) Tail() (val any, ok bool) {
 	for {
 		tail := q.tail.Load()
 		head := q.head.Load()
@@ -369,8 +363,7 @@ func (q *LockFree) All() []any {
 			return nil // 队列为空。
 		}
 		size := int(tail - head)
-		result := make([]any, size)
-		actual := 0
+		result := make([]any, 0, size)
 
 		for i := 0; i < size; i++ {
 			slot := &q.data[(head+uint64(i))&mask]
@@ -380,10 +373,8 @@ func (q *LockFree) All() []any {
 				// 并发写入未完成，终止
 				break
 			}
-			result[actual] = newAny(typ, data)
-			actual++
+			result = append(result, newAny(typ, data))
 		}
-		result = result[:actual]
 
 		// 如果头部或者尾部已改变，则说明并发读写，重新获取
 		newHead, newTail := q.head.Load(), q.tail.Load()
