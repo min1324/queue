@@ -11,10 +11,17 @@ import (
 	"github.com/min1324/queue"
 )
 
+const (
+	testShortCap = 1<<6 - 1
+	testCap      = 1<<10 - 1
+	defaultCap   = queue.DefaultCap
+)
+
 func perQueue(t *testing.T, f func(t *testing.T, q Interface)) {
 	var arrQueue = [...]Interface{
 		&queue.LockFree{},
 		&queue.MuxRing[any]{},
+		// &queue.Type[any]{},
 	}
 
 	for _, q := range arrQueue {
@@ -36,8 +43,8 @@ func TestInit(t *testing.T) {
 	}{
 		{name: "requested capacity", capacity: 8, wantCap: 8},
 		{name: "rounds up to power of two", capacity: 9, wantCap: 9},
-		{name: "default capacity", capacity: 0, wantCap: defaultTestCap},
-		{name: "negative capacity uses default", capacity: -1, wantCap: defaultTestCap},
+		{name: "default capacity", capacity: 0, wantCap: defaultCap},
+		{name: "negative capacity uses default", capacity: -1, wantCap: defaultCap},
 		{name: "1 capacity", capacity: 1, wantCap: 1},
 	}
 
@@ -48,8 +55,8 @@ func TestInit(t *testing.T) {
 				if got := q.Cap(); got != tt.wantCap {
 					t.Fatalf("Cap() = %d, want %d", got, tt.wantCap)
 				}
-				if got := q.Size(); got != 0 {
-					t.Fatalf("Size() after Init() = %d, want 0", got)
+				if got := q.Len(); got != 0 {
+					t.Fatalf("Len() after Init() = %d, want 0", got)
 				}
 			})
 		})
@@ -72,8 +79,8 @@ func TestPushAutoInitializes(t *testing.T) {
 		if !q.Push("value") {
 			t.Fatal("Push() failed on an uninitialized queue")
 		}
-		if got := q.Cap(); got != defaultTestCap {
-			t.Fatalf("Cap() after automatic initialization = %d, want %d", got, defaultTestCap)
+		if got := q.Cap(); got != defaultCap {
+			t.Fatalf("Cap() after automatic initialization = %d, want %d", got, defaultCap)
 		}
 		if got, ok := q.Pop(); !ok || got != "value" {
 			t.Fatalf("Pop() = (%v, %v), want (value, true)", got, ok)
@@ -93,17 +100,17 @@ func TestQueueFIFOAndCapacity(t *testing.T) {
 				t.Fatalf("Push(%d) failed before queue was full", i)
 			}
 		}
-		if got := q.Size(); got != q.Cap() {
-			t.Fatalf("Size() = %d after filling queue, want %d", got, q.Cap())
+		if got := q.Len(); got != q.Cap() {
+			t.Fatalf("Len() = %d after filling queue, want %d", got, q.Cap())
 		}
 		if q.Push("extra") {
-			t.Fatal("Push() succeeded on a full queue")
+			t.Fatal("Push() succeeded on a full queue", q.All(), q.Cap(), q.Len())
 		}
 
 		for i := 0; i < 2; i++ {
 			got, ok := q.Pop()
 			if !ok || got != i {
-				t.Fatalf("Pop() = (%v, %v), want (%d, true),%v", got, ok, i, q)
+				t.Fatalf("Pop(2) = (%v, %v), want (%d, true),%v", got, ok, i, q)
 			}
 		}
 
@@ -116,11 +123,11 @@ func TestQueueFIFOAndCapacity(t *testing.T) {
 		for i := 2; i < cap+2; i++ {
 			got, ok := q.Pop()
 			if !ok || got != i {
-				t.Fatalf("Pop() = (%v, %v), want (%d, true)", got, ok, i)
+				t.Fatalf("Pop(4) = (%v, %v), want (%d, true)", got, ok, i)
 			}
 		}
-		if got := q.Size(); got != 0 {
-			t.Fatalf("Size() after draining queue = %d, want 0", got)
+		if got := q.Len(); got != 0 {
+			t.Fatalf("Len() after draining queue = %d, want 0", got)
 		}
 		if got, ok := q.Pop(); ok || got != nil {
 			t.Fatalf("Pop() on empty queue = (%v, %v), want (nil, false)", got, ok)
@@ -203,7 +210,7 @@ func tConcurrentPushPop(t *testing.T, q Interface) {
 		totalItems       = producerCount * itemsPerProducer
 	)
 
-	q.Init(shortTestCap)
+	q.Init(testShortCap)
 
 	start := make(chan struct{})
 	stop := make(chan struct{})
@@ -307,8 +314,8 @@ func tConcurrentPushPop(t *testing.T, q Interface) {
 		}
 	}
 
-	if got := q.Size(); got != 0 {
-		t.Fatalf("Size() after concurrent drain = %d, want 0", got)
+	if got := q.Len(); got != 0 {
+		t.Fatalf("Len() after concurrent drain = %d, want 0", got)
 	}
 	if _, ok := q.Pop(); ok {
 		t.Fatal("Pop() succeeded after all produced values were consumed")
@@ -321,7 +328,7 @@ func TestPushPopBatch_LockFree(t *testing.T) {
 
 // 标准测试：验证批量操作的正确性
 func tPushPopBatch(t *testing.T, q Interface) {
-	const queueCap = shortTestCap
+	const queueCap = testShortCap
 	q.Init(queueCap)
 
 	// 测试1: 基本批量推送和弹出
@@ -385,7 +392,7 @@ func tPushPopBatch(t *testing.T, q Interface) {
 		t.Errorf("测试5: Expected to pop %d items, but popped %d", queueCap/2, actual)
 	}
 
-	oldlen := q.Size()
+	oldlen := q.Len()
 	avl := q.Cap() - oldlen
 
 	testData6 := make([]any, avl)
