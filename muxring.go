@@ -9,46 +9,14 @@ import (
 
 var errMuxRingFull error = errors.New("MuxRing[T any]: queue full")
 
-type muxEntry[T any] struct {
-	// 是否被使用
-	// 读操作必须先判断是否被使用，然后再读取
-	// 写操作必须先写数据，然后才设置被使用
-	use  atomic.Bool
-	data T
+// NewRing 创建一个双锁环形队列.
+func NewRing[T any](cap int) *MuxRing[T] {
+	var q MuxRing[T]
+	q.Init(cap)
+	return &q
 }
 
-func (l *muxEntry[T]) isUsed() bool {
-	return l.use.Load()
-}
-
-func (l *muxEntry[T]) load() T {
-	val := l.data
-	return val
-}
-
-func (l *muxEntry[T]) store(val T) {
-	l.data = val
-	l.use.Store(true)
-}
-
-func (l *muxEntry[T]) delete() {
-	var zero T
-	l.data = zero
-	l.use.Store(false)
-}
-
-func (l *muxEntry[T]) LoadAndDelete() (val T, loaded bool) {
-	if !l.use.Load() {
-		return val, false
-	}
-	var zero T
-	val = l.data
-	l.data = zero
-	l.use.Store(false)
-	return val, true
-}
-
-// 双锁环形队列，可以并发Push和Pop
+// MuxRing[T any] 双锁环形队列.
 type MuxRing[T any] struct {
 	// 如果同时获取push和pop锁，必须先push后pop
 	pushMux sync.Mutex   // 控制Push操作
@@ -89,6 +57,8 @@ func (q *MuxRing[T]) initInLock(cap int) {
 	q.cap = uint64(cap)
 }
 
+// Init 初始化队列，cap为0时使用默认值DefaultCap，cap大于MaxCap时使用MaxCap.
+// 如果队列已经初始化，则不做任何操作.
 func (q *MuxRing[T]) Init(cap int) {
 	if q.isInit() {
 		return
@@ -100,24 +70,29 @@ func (q *MuxRing[T]) Init(cap int) {
 	}
 }
 
+// Len 返回队列中元素个数.
 func (q *MuxRing[T]) Len() int {
 	tail := q.tail.Load()
 	head := q.head.Load()
 	return int(tail - head)
 }
 
+// Cap 返回队列容量.
 func (q *MuxRing[T]) Cap() int {
 	return int(q.cap)
 }
 
+// Empty 返回队列是否为空.
 func (q *MuxRing[T]) Empty() bool {
 	return q.tail.Load() == q.head.Load()
 }
 
+// Full 返回队列是否已满.
 func (q *MuxRing[T]) Full() bool {
 	return q.tail.Load() == q.head.Load()+q.cap
 }
 
+// Push 向队列尾部添加一个元素.
 func (q *MuxRing[T]) Push(val T) bool {
 	if q.Full() && q.cap > 0 {
 		return false
@@ -139,6 +114,7 @@ func (q *MuxRing[T]) Push(val T) bool {
 	return true
 }
 
+// Pop 从队列取出队头元素.
 func (q *MuxRing[T]) Pop() (val T, ok bool) {
 	if q.Empty() {
 		return val, false
@@ -160,6 +136,7 @@ func (q *MuxRing[T]) Pop() (val T, ok bool) {
 	return val, true
 }
 
+// BatchPush 向队列尾部添加多个元素.非全量写入时，返回实际写入的元素个数.
 func (q *MuxRing[T]) BatchPush(val ...T) (int, error) {
 	if len(val) < 1 {
 		return 0, nil
@@ -195,6 +172,8 @@ func (q *MuxRing[T]) BatchPush(val ...T) (int, error) {
 	return availbale, nil
 }
 
+// BatchPop 从队列取出队头多个元素.
+// count是期望取出的元素个数，实际取出的元素个数可能小于count.
 func (q *MuxRing[T]) BatchPop(count int) []T {
 	if count < 1 || q.Empty() {
 		return nil
@@ -224,6 +203,7 @@ func (q *MuxRing[T]) BatchPop(count int) []T {
 	return result
 }
 
+// Head 返回队列头元素，不删除.
 func (q *MuxRing[T]) Head() (val T, ok bool) {
 	if q.Empty() {
 		return val, false
@@ -244,6 +224,7 @@ func (q *MuxRing[T]) Head() (val T, ok bool) {
 
 }
 
+// Tail 返回队列尾元素，不删除.
 func (q *MuxRing[T]) Tail() (val T, ok bool) {
 	if q.Empty() {
 		return val, false
@@ -263,6 +244,7 @@ func (q *MuxRing[T]) Tail() (val T, ok bool) {
 	return val, true
 }
 
+// All 返回队列所有元素，不删除.
 func (q *MuxRing[T]) All() []T {
 	if q.Empty() {
 		return nil
@@ -288,6 +270,7 @@ func (q *MuxRing[T]) All() []T {
 	return result
 }
 
+// Clean 清空队列。
 func (q *MuxRing[T]) Clean() {
 	if q.Empty() {
 		return
@@ -344,3 +327,42 @@ func lockBoth(a, b sync.Locker) (unlock func()) {
 // 	val = slot.load()
 // 	return val, true
 // }
+
+type muxEntry[T any] struct {
+	// 是否被使用
+	// 读操作必须先判断是否被使用，然后再读取
+	// 写操作必须先写数据，然后才设置被使用
+	use  atomic.Bool
+	data T
+}
+
+func (l *muxEntry[T]) isUsed() bool {
+	return l.use.Load()
+}
+
+func (l *muxEntry[T]) load() T {
+	val := l.data
+	return val
+}
+
+func (l *muxEntry[T]) store(val T) {
+	l.data = val
+	l.use.Store(true)
+}
+
+func (l *muxEntry[T]) delete() {
+	var zero T
+	l.data = zero
+	l.use.Store(false)
+}
+
+func (l *muxEntry[T]) LoadAndDelete() (val T, loaded bool) {
+	if !l.use.Load() {
+		return val, false
+	}
+	var zero T
+	val = l.data
+	l.data = zero
+	l.use.Store(false)
+	return val, true
+}

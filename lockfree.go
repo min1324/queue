@@ -6,7 +6,12 @@ import (
 	"sync/atomic"
 )
 
-// ------------------------ LockFree ------------------------
+// New 返回一个无锁环形缓冲区队列。
+func New(cap int) *LockFree {
+	var q LockFree
+	q.Init(cap)
+	return &q
+}
 
 // LockFree 是一个无锁环形缓冲区队列的实现。
 type LockFree struct {
@@ -36,11 +41,8 @@ type LockFree struct {
 	data []eface
 }
 
-func New() *LockFree {
-	return &LockFree{}
-}
-
-// Init 初始化队列，只执行一次
+// Init 初始化队列,只执行一次。
+// 如果 cap < 1 则使用默认容量 DefaultCap.如果 cap > MaxCap 则使用 MaxCap。
 func (q *LockFree) Init(cap int) {
 	q.lazyInit(cap)
 }
@@ -90,7 +92,7 @@ func (q *LockFree) Full() bool {
 	return q.tail.Load() == q.head.Load()+q.cap
 }
 
-// Push 是一个无锁队列的入队方法
+// Push 向队列尾部添加一个元素.
 func (q *LockFree) Push(val any) bool {
 	q.lazyInit(DefaultCap)
 	var head, tail uint64
@@ -115,8 +117,7 @@ func (q *LockFree) Push(val any) bool {
 	return true
 }
 
-// Pop 是一个无锁队列的出队操作方法
-// 它从队列中取出一个元素，如果队列为空则返回 (nil, false)
+// Pop 从队列取出队头元素.
 func (q *LockFree) Pop() (val any, ok bool) {
 	var head, tail uint64
 	var slot *eface
@@ -140,9 +141,7 @@ func (q *LockFree) Pop() (val any, ok bool) {
 	return val, true
 }
 
-// PushBetch 是一个批量尽可能推入方法
-// 返回成功推入队列的元素数量
-// 错误分为：队列满和并发cas失败
+// BatchPush 向队列尾部添加多个元素.非全量写入时，返回实际写入的元素个数.
 func (q *LockFree) BatchPush(vals ...any) (int, error) {
 	if len(vals) < 1 {
 		return 0, nil
@@ -227,9 +226,8 @@ func (q *LockFree) PushAll(vals ...any) (int, error) {
 	return available, nil
 }
 
-// BatchPop 是一个从无锁队列中批量弹出元素的方法
-// 它接收一个整数参数 count，表示希望弹出的元素数量
-// 返回实际弹出的元素数量元素的切片
+// BatchPop 从队列取出队头多个元素.
+// count是期望取出的元素个数，实际取出的元素个数可能小于count.
 func (q *LockFree) BatchPop(count int) []any {
 	if count < 1 || q.notInit() {
 		return nil
@@ -269,7 +267,7 @@ func (q *LockFree) BatchPop(count int) []any {
 	return result
 }
 
-// Head 返回队列头部元素
+// Head 返回队列头元素，不删除.
 func (q *LockFree) Head() (val any, ok bool) {
 	for {
 		tail := q.tail.Load()
@@ -294,7 +292,7 @@ func (q *LockFree) Head() (val any, ok bool) {
 	}
 }
 
-// Head 返回队列尾部元素
+// Head 返回队列尾部元素，不删除.
 func (q *LockFree) Tail() (val any, ok bool) {
 	for {
 		tail := q.tail.Load()
@@ -317,26 +315,6 @@ func (q *LockFree) Tail() (val any, ok bool) {
 			continue
 		}
 		return val, true
-	}
-}
-
-// Clean 清空队列
-func (q *LockFree) Clean() {
-	var head, tail uint64
-	for {
-		tail = q.tail.Load()
-		head = q.head.Load()
-		if head == tail {
-			return // 队列为空。
-		}
-		if q.head.CompareAndSwap(head, tail) {
-			break
-		}
-	}
-	for i := head; i < tail; i++ {
-		slot := &q.data[i&q.mask]
-		atomic.StorePointer(&slot.data, nil)
-		atomic.StorePointer(&slot.typ, nil)
 	}
 }
 
@@ -367,5 +345,25 @@ func (q *LockFree) All() []any {
 			continue
 		}
 		return result
+	}
+}
+
+// Clean 清空队列。
+func (q *LockFree) Clean() {
+	var head, tail uint64
+	for {
+		tail = q.tail.Load()
+		head = q.head.Load()
+		if head == tail {
+			return // 队列为空。
+		}
+		if q.head.CompareAndSwap(head, tail) {
+			break
+		}
+	}
+	for i := head; i < tail; i++ {
+		slot := &q.data[i&q.mask]
+		atomic.StorePointer(&slot.data, nil)
+		atomic.StorePointer(&slot.typ, nil)
 	}
 }

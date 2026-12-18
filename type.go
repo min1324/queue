@@ -6,7 +6,13 @@ import (
 	"sync/atomic"
 )
 
-// ======================== entry ========================
+// NewType 创建一个无锁环形缓冲区队列。
+func NewType[T any](cap int) *Type[T] {
+	var q Type[T]
+	q.Init(cap)
+	return &q
+}
+
 type typeEntry[T any] struct {
 	// pos 是一个递增值
 	// 初始化时，给每个 typeEntry 编号，从0开始，直到 mark+1
@@ -19,9 +25,7 @@ type typeEntry[T any] struct {
 	value T
 }
 
-// ------------------------ LockFree ------------------------
-
-// Type[T] 是一个无锁环形缓冲区队列的实现。
+// Type[T] 是一个无锁环形缓冲区队列的泛式实现。
 // 采用了双指针（tail, head）+ 环形缓冲区的方式实现。
 // 使用版本号（pos）来确保数据的一致性。
 type Type[T any] struct {
@@ -78,29 +82,29 @@ func (q *Type[T]) lazyInit(cap int) {
 	})
 }
 
-// Len 返回队列元素个数
+// Len 返回队列中元素个数.
 func (q *Type[T]) Len() int {
 	tail := q.tail.Load()
 	head := q.head.Load()
 	return int(tail - head)
 }
 
-// Cap 返回队列最大容量
+// Cap 返回队列容量.
 func (q *Type[T]) Cap() int {
 	return int(q.cap)
 }
 
-// Empty 返回队列是否为空
+// Empty 返回队列是否为空.
 func (q *Type[T]) Empty() bool {
 	return q.tail.Load() == q.head.Load()
 }
 
-// Full 返回队列是否已满
+// Full 返回队列是否已满.
 func (q *Type[T]) Full() bool {
 	return q.tail.Load() == q.head.Load()+q.cap
 }
 
-// Push 是一个无锁队列的入队方法
+// Push 向队列尾部添加一个元素.
 func (q *Type[T]) Push(val T) bool {
 	q.lazyInit(DefaultCap)
 	var head, tail uint64
@@ -139,8 +143,7 @@ func (q *Type[T]) Push(val T) bool {
 	return true
 }
 
-// Pop 是一个无锁队列的出队操作方法
-// 它从队列中取出一个元素，如果队列为空则返回 (nil, false)
+// Pop 从队列取出队头元素.
 func (q *Type[T]) Pop() (val T, ok bool) {
 	var head, tail uint64
 	var slot *typeEntry[T]
@@ -181,9 +184,7 @@ func (q *Type[T]) Pop() (val T, ok bool) {
 	return val, true
 }
 
-// PushBetch 是一个批量尽可能推入方法
-// 返回成功推入队列的元素数量
-// 错误分为：队列满和并发cas失败
+// BatchPush 向队列尾部添加多个元素.非全量写入时，返回实际写入的元素个数.
 func (q *Type[T]) BatchPush(vals ...T) (n int, err error) {
 	if len(vals) < 1 {
 		return 0, nil
@@ -228,9 +229,8 @@ func (q *Type[T]) BatchPush(vals ...T) (n int, err error) {
 	return available, nil
 }
 
-// BatchPop 是一个从无锁队列中批量弹出元素的方法
-// 它接收一个整数参数 count，表示希望弹出的元素数量
-// 返回实际弹出的元素数量元素的切片
+// BatchPop 从队列取出队头多个元素.
+// count是期望取出的元素个数，实际取出的元素个数可能小于count.
 func (q *Type[T]) BatchPop(count int) []T {
 	if count < 1 {
 		return nil
@@ -272,7 +272,7 @@ func (q *Type[T]) BatchPop(count int) []T {
 	return result
 }
 
-// Head 返回队列头部元素
+// Head 返回队列头元素，不删除.
 func (q *Type[T]) Head() (val T, ok bool) {
 	head := q.head.Load()
 	slot := &q.entries[head&q.mask]
@@ -284,7 +284,7 @@ func (q *Type[T]) Head() (val T, ok bool) {
 	return zero, false
 }
 
-// Head 返回队列尾部元素
+// Tail 返回队列尾元素，不删除.
 func (q *Type[T]) Tail() (val T, ok bool) {
 	tail := q.tail.Load()
 	head := q.head.Load()
@@ -300,27 +300,6 @@ func (q *Type[T]) Tail() (val T, ok bool) {
 	}
 	var zero T
 	return zero, false
-}
-
-// Clean 清空队列
-func (q *Type[T]) Clean() {
-	var head, tail uint64
-	for {
-		tail = q.tail.Load()
-		head = q.head.Load()
-		if head == tail {
-			return // 队列为空。
-		}
-		if q.head.CompareAndSwap(head, tail) {
-			break
-		}
-	}
-	var zero T
-	for i := head; i < tail; i++ {
-		slot := &q.entries[i&q.mask]
-		slot.value = zero
-		slot.pos.Store(i + q.mask + 1)
-	}
 }
 
 // All 返回队列所有元素，并发读写影响性能
@@ -346,5 +325,26 @@ func (q *Type[T]) All() []T {
 			continue
 		}
 		return result
+	}
+}
+
+// Clean 清空队列。
+func (q *Type[T]) Clean() {
+	var head, tail uint64
+	for {
+		tail = q.tail.Load()
+		head = q.head.Load()
+		if head == tail {
+			return // 队列为空。
+		}
+		if q.head.CompareAndSwap(head, tail) {
+			break
+		}
+	}
+	var zero T
+	for i := head; i < tail; i++ {
+		slot := &q.entries[i&q.mask]
+		slot.value = zero
+		slot.pos.Store(i + q.mask + 1)
 	}
 }
