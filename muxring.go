@@ -36,6 +36,11 @@ type MuxRing[T any] struct {
 	data []muxEntry[T]
 }
 
+// 统一获取槽位，以防越界
+func (q *MuxRing[T]) slot(i uint64) *muxEntry[T] {
+	return &q.data[i&q.mask]
+}
+
 func (q *MuxRing[T]) isInit() bool {
 	return q.cap > 0
 }
@@ -109,8 +114,7 @@ func (q *MuxRing[T]) Push(val T) bool {
 	}
 	// 先增tail，再写入数据,提高pop的并发性
 	q.tail.Add(1)
-	slot := &q.data[tail&q.mask]
-	slot.store(val)
+	q.slot(tail).store(val)
 	return true
 }
 
@@ -126,13 +130,10 @@ func (q *MuxRing[T]) Pop() (val T, ok bool) {
 	if tail == head {
 		return val, false
 	}
-	slot := &q.data[head&q.mask]
-	if !slot.isUsed() {
-		// 还没写入完成
-		return val, false
+	val, ok = q.slot(head).LoadAndDelete()
+	if ok {
+		q.head.Add(1)
 	}
-	val, _ = slot.LoadAndDelete()
-	q.head.Add(1)
 	return val, true
 }
 
@@ -164,10 +165,9 @@ func (q *MuxRing[T]) BatchPush(val ...T) (int, error) {
 		availbale = len(val)
 	}
 	q.tail.Add(uint64(availbale))
-	mask := q.mask
+	// mask := q.mask
 	for i := 0; i < availbale; i++ {
-		slot := &q.data[(tail+uint64(i))&mask]
-		slot.store(val[i])
+		q.slot(tail + uint64(i)).store(val[i])
 	}
 	return availbale, nil
 }
@@ -190,13 +190,12 @@ func (q *MuxRing[T]) BatchPop(count int) []T {
 		availbale = count
 	}
 	result := make([]T, 0, availbale)
-	mask := q.mask
+	// mask := q.mask
 	for i := 0; i < availbale; i++ {
-		slot := &q.data[(head+uint64(i))&mask]
-		if !slot.isUsed() {
+		v, ok := q.slot(head + uint64(i)).LoadAndDelete()
+		if !ok {
 			break // 遇到未就绪数据，终止
 		}
-		v, _ := slot.LoadAndDelete()
 		result = append(result, v)
 	}
 	q.head.Add(uint64(len(result)))
@@ -215,12 +214,7 @@ func (q *MuxRing[T]) Head() (val T, ok bool) {
 	if tail == head {
 		return val, false
 	}
-	slot := &q.data[head&q.mask]
-	if !slot.isUsed() {
-		return val, false
-	}
-	val = slot.load()
-	return val, true
+	return q.slot(head).load()
 
 }
 
@@ -236,12 +230,7 @@ func (q *MuxRing[T]) Tail() (val T, ok bool) {
 	if tail == head {
 		return val, false
 	}
-	slot := &q.data[(tail-1)&q.mask]
-	if !slot.isUsed() {
-		return val, false
-	}
-	val = slot.load()
-	return val, true
+	return q.slot(tail - 1).load()
 }
 
 // All 返回队列所有元素，不删除.
@@ -253,18 +242,16 @@ func (q *MuxRing[T]) All() []T {
 	defer q.popMux.Unlock()
 	tail := q.tail.Load()
 	head := q.head.Load()
-	mask := q.mask
 	if tail == head {
 		return nil
 	}
 
 	var result = make([]T, 0, int(tail-head))
 	for i := head; i < tail; i++ {
-		slot := &q.data[i&mask]
-		if !slot.isUsed() {
+		v, ok := q.slot(i).load()
+		if !ok {
 			break // 遇到未就绪数据，终止
 		}
-		v := slot.load()
 		result = append(result, v)
 	}
 	return result
@@ -283,8 +270,7 @@ func (q *MuxRing[T]) Clean() {
 	// tail == head+cap 表示队列已满，head == tail 表示队列为空。
 	q.head.Store(tail)
 	for i := head; i < tail; i++ {
-		slot := &q.data[i&q.mask]
-		slot.delete()
+		q.slot(i).delete()
 	}
 }
 
@@ -336,13 +322,12 @@ type muxEntry[T any] struct {
 	data T
 }
 
-func (l *muxEntry[T]) isUsed() bool {
-	return l.use.Load()
-}
-
-func (l *muxEntry[T]) load() T {
-	val := l.data
-	return val
+func (l *muxEntry[T]) load() (val T, loaded bool) {
+	loaded = l.use.Load()
+	if loaded {
+		val = l.data
+	}
+	return val, true
 }
 
 func (l *muxEntry[T]) store(val T) {

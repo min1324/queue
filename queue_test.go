@@ -21,7 +21,7 @@ func perQueue(t *testing.T, f func(t *testing.T, q Interface)) {
 	var arrQueue = [...]Interface{
 		&queue.LockFree{},
 		&queue.MuxRing[any]{},
-		// &queue.Type[any]{},
+		&queue.Type[any]{},
 	}
 
 	for _, q := range arrQueue {
@@ -57,6 +57,12 @@ func TestInit(t *testing.T) {
 				}
 				if got := q.Len(); got != 0 {
 					t.Fatalf("Len() after Init() = %d, want 0", got)
+				}
+				if got := q.Empty(); !got {
+					t.Fatalf("Empty() after Init() = %t, want true", got)
+				}
+				if got := q.Full(); got {
+					t.Fatalf("Full() after Init() = %t, want false", got)
 				}
 			})
 		})
@@ -322,8 +328,11 @@ func tConcurrentPushPop(t *testing.T, q Interface) {
 	}
 }
 
-func TestPushPopBatch_LockFree(t *testing.T) {
-	tPushPopBatch(t, &queue.LockFree{})
+func TestPushPopBatch(t *testing.T) {
+	perQueue(t, func(t *testing.T, q Interface) {
+		tPushPopBatch(t, q)
+	})
+	// tPushPopBatch(t, &queue.LockFree{})
 }
 
 // 标准测试：验证批量操作的正确性
@@ -427,8 +436,10 @@ func tPushPopBatch(t *testing.T, q Interface) {
 	}
 }
 
-func TestPushPopBatchConcurrent_LockFree(t *testing.T) {
-	pushPopBatchConcurrent(t, &queue.LockFree{})
+func TestPushPopBatchConcurrent(t *testing.T) {
+	perQueue(t, func(t *testing.T, q Interface) {
+		pushPopBatchConcurrent(t, q)
+	})
 }
 
 // 压力测试：验证并发环境下的批量操作性能
@@ -523,8 +534,10 @@ func pushPopBatchConcurrent(t *testing.T, q Interface) {
 	})
 }
 
-func TestHeadTail_LockFree(t *testing.T) {
-	headTail(t, &queue.LockFree{})
+func TestHeadTail(t *testing.T) {
+	perQueue(t, func(t *testing.T, q Interface) {
+		headTail(t, q)
+	})
 }
 
 func headTail(t *testing.T, q Interface) {
@@ -565,8 +578,10 @@ func headTail(t *testing.T, q Interface) {
 	}
 }
 
-func TestAll_LockFree(t *testing.T) {
-	tAll(t, &queue.LockFree{})
+func TestAll(t *testing.T) {
+	perQueue(t, func(t *testing.T, q Interface) {
+		tAll(t, q)
+	})
 }
 
 func tAll(t *testing.T, q Interface) {
@@ -624,24 +639,4 @@ func TestPushAll(t *testing.T) {
 			t.Errorf("测试1: Expected %v, got %v", i+1, popped[i])
 		}
 	}
-}
-
-func TestConcurrentPushPop_MuxRing(t *testing.T) {
-	tConcurrentPushPop(t, &queue.MuxRing[any]{})
-}
-
-func TestPushPopBatch_MuxRing(t *testing.T) {
-	tPushPopBatch(t, &queue.MuxRing[any]{})
-}
-
-func TestPushPopBatchConcurrent_MuxRing(t *testing.T) {
-	pushPopBatchConcurrent(t, &queue.MuxRing[any]{})
-}
-
-func TestHeadTail_MuxRing(t *testing.T) {
-	headTail(t, &queue.MuxRing[any]{})
-}
-
-func TestAll_MuxRing(t *testing.T) {
-	tAll(t, &queue.MuxRing[any]{})
 }
