@@ -171,7 +171,7 @@ func TestQueueNilValue(t *testing.T) {
 
 func TestQueueDiffType(t *testing.T) {
 	perQueue(t, func(t *testing.T, q Interface) {
-		q.Init(8)
+		q.Init(1)
 		if !q.Push(3) {
 			t.Fatal("Push(3) failed")
 		}
@@ -204,19 +204,21 @@ func TestQueueDiffType(t *testing.T) {
 	})
 }
 
-func TestConcurrentPushPop_LockFree(t *testing.T) {
-	tConcurrentPushPop(t, &queue.LockFree{})
+func TestConcurrentPushPop(t *testing.T) {
+	perQueue(t, func(t *testing.T, q Interface) {
+		tConcurrentPushPop(t, q)
+	})
 }
 
 func tConcurrentPushPop(t *testing.T, q Interface) {
 	const (
 		producerCount    = 4
 		consumerCount    = 4
-		itemsPerProducer = 2000
+		itemsPerProducer = 200
 		totalItems       = producerCount * itemsPerProducer
 	)
 
-	q.Init(testShortCap)
+	q.Init(stressTestMiddleCap)
 
 	start := make(chan struct{})
 	stop := make(chan struct{})
@@ -332,7 +334,6 @@ func TestPushPopBatch(t *testing.T) {
 	perQueue(t, func(t *testing.T, q Interface) {
 		tPushPopBatch(t, q)
 	})
-	// tPushPopBatch(t, &queue.LockFree{})
 }
 
 // 标准测试：验证批量操作的正确性

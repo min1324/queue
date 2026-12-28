@@ -104,7 +104,7 @@ func bPushPop1Goroutine(b *testing.B, q Interface) {
 // ============================================================
 
 func bProducerConsumer(b *testing.B, q Interface) {
-	q.Init(stressTestMiddleCap)
+	q.Init(stressTestLargeCap)
 
 	var wg sync.WaitGroup
 
@@ -139,7 +139,7 @@ func bProducerConsumer(b *testing.B, q Interface) {
 }
 
 func bMultiProducerConsumer(b *testing.B, q Interface) {
-	q.Init(stressTestShortCap)
+	q.Init(stressTestLargeCap)
 
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
@@ -285,19 +285,19 @@ func BenchmarkMultiProducerConsumer_LockFree(b *testing.B) {
 	bMultiProducerConsumer(b, &queue.LockFree{})
 }
 
-// // 性能测试：测量批量操作的吞吐量
-// func BenchmarkPopBatch_LockFree(b *testing.B) {
-// 	bBatch(b, &queue.LockFree{})
-// }
+// 性能测试：测量批量操作的吞吐量
+func BenchmarkPopBatch_LockFree(b *testing.B) {
+	bBatch(b, &queue.LockFree{})
+}
 
-// func BenchmarkBatchConcurrent_LockFree(b *testing.B) {
-// 	bBatchConcurrent(b, &queue.LockFree{})
-// }
+func BenchmarkBatchConcurrent_LockFree(b *testing.B) {
+	bBatchConcurrent(b, &queue.LockFree{})
+}
 
-// // BenchmarkClean 测试 Clean 方法的性能
-// func BenchmarkClean_LockFree(b *testing.B) {
-// 	bClean(b, &queue.LockFree{})
-// }
+// BenchmarkClean 测试 Clean 方法的性能
+func BenchmarkClean_LockFree(b *testing.B) {
+	bClean(b, &queue.LockFree{})
+}
 
 func BenchmarkHead_LockFree(b *testing.B) {
 	bHead(b, &queue.LockFree{})
@@ -337,15 +337,15 @@ func BenchmarkMultiProducerConsumer_testQueue(b *testing.B) {
 	bMultiProducerConsumer(b, &testQueue{})
 }
 
-// func BenchmarkPopBatch_testQueue(b *testing.B) {
-// 	bBatch(b, &testQueue{})
-// }
-// func BenchmarkBatchConcurrent_testQueue(b *testing.B) {
-// 	bBatchConcurrent(b, &testQueue{})
-// }
-// func BenchmarkClean_testQueue(b *testing.B) {
-// 	bClean(b, &testQueue{})
-// }
+func BenchmarkPopBatch_testQueue(b *testing.B) {
+	bBatch(b, &testQueue{})
+}
+func BenchmarkBatchConcurrent_testQueue(b *testing.B) {
+	bBatchConcurrent(b, &testQueue{})
+}
+func BenchmarkClean_testQueue(b *testing.B) {
+	bClean(b, &testQueue{})
+}
 
 func BenchmarkHead_testQueue(b *testing.B) {
 	bHead(b, &testQueue{})
@@ -435,17 +435,17 @@ func BenchmarkMultiProducerConsumer_MuxRing(b *testing.B) {
 	bMultiProducerConsumer(b, &queue.MuxRing[any]{})
 }
 
-// func BenchmarkPopBatch_MuxRing(b *testing.B) {
-// 	bBatch(b, &queue.MuxRing[any]{})
-// }
+func BenchmarkPopBatch_MuxRing(b *testing.B) {
+	bBatch(b, &queue.MuxRing[any]{})
+}
 
-// func BenchmarkBatchConcurrent_MuxRing(b *testing.B) {
-// 	bBatchConcurrent(b, &queue.MuxRing[any]{})
-// }
+func BenchmarkBatchConcurrent_MuxRing(b *testing.B) {
+	bBatchConcurrent(b, &queue.MuxRing[any]{})
+}
 
-// func BenchmarkClean_MuxRing(b *testing.B) {
-// 	bClean(b, &queue.MuxRing[any]{})
-// }
+func BenchmarkClean_MuxRing(b *testing.B) {
+	bClean(b, &queue.MuxRing[any]{})
+}
 
 func BenchmarkHead_MuxRing(b *testing.B) {
 	bHead(b, &queue.MuxRing[any]{})

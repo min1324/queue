@@ -41,6 +41,11 @@ type LockFree struct {
 	data []eface
 }
 
+// slot 返回指定位置的槽位。
+func (q *LockFree) slot(i uint64) *eface {
+	return &q.data[i&q.mask]
+}
+
 // Init 初始化队列,只执行一次。
 // 如果 cap < 1 则使用默认容量 DefaultCap.如果 cap > MaxCap 则使用 MaxCap。
 func (q *LockFree) Init(cap int) {
@@ -103,7 +108,7 @@ func (q *LockFree) Push(val any) bool {
 		if tail-head >= q.cap {
 			return false // 队列已满。
 		}
-		slot = &q.data[tail&q.mask]
+		slot = q.slot(tail)
 		if atomic.LoadPointer(&slot.typ) == nil {
 			if q.tail.CompareAndSwap(tail, tail+1) {
 				break
@@ -127,7 +132,7 @@ func (q *LockFree) Pop() (val any, ok bool) {
 		if head == tail {
 			return nil, false // 队列为空。
 		}
-		slot = &q.data[head&q.mask]
+		slot = q.slot(head)
 		if atomic.LoadPointer(&slot.typ) != nil {
 			if q.head.CompareAndSwap(head, head+1) {
 				break
@@ -160,29 +165,29 @@ func (q *LockFree) BatchPush(vals ...any) (int, error) {
 	}
 
 	// 预检测所有槽位是否可用
-	mask := q.mask
-	for i := 0; i < available; i++ {
-		slot := &q.data[(tail+uint64(i))&mask]
+	num := uint64(available)
+	for i := uint64(0); i < num; i++ {
+		slot := q.slot(tail + i)
 		if atomic.LoadPointer(&slot.typ) != nil {
-			available = i
+			num = i
 			break
 		}
 	}
 
 	// 尝试更新队列尾部位置
-	newTail := tail + uint64(available)
+	newTail := tail + num
 	if !q.tail.CompareAndSwap(tail, newTail) {
 		return 0, errBatchCASFail
 	}
 
 	// 批量写入数据到队列
-	for i := 0; i < available; i++ {
+	for i := uint64(0); i < num; i++ {
 		tmp := newEface(vals[i])
-		slot := &q.data[(tail+uint64(i))&mask]
+		slot := q.slot(tail + i)
 		atomic.StorePointer(&slot.data, tmp.data)
 		atomic.StorePointer(&slot.typ, tmp.typ)
 	}
-	return available, nil
+	return int(num), nil
 }
 
 // PushAll 全量入队，推入所有vals
@@ -190,7 +195,7 @@ func (q *LockFree) PushAll(vals ...any) (int, error) {
 	if len(vals) < 1 {
 		return 0, nil
 	}
-	q.lazyInit(0)
+	q.lazyInit(DefaultCap)
 
 	tail := q.tail.Load()
 	head := q.head.Load()
@@ -199,31 +204,30 @@ func (q *LockFree) PushAll(vals ...any) (int, error) {
 	if available < 1 || available < len(vals) {
 		return 0, errLockFreeFull // 队列已满。
 	}
-	available = len(vals)
+	num := uint64(len(vals))
 
 	// 预检测所有槽位是否可用
-	mask := q.mask
-	for i := 0; i < available; i++ {
-		slot := &q.data[(tail+uint64(i))&mask]
+	for i := uint64(0); i < num; i++ {
+		slot := q.slot(tail + i)
 		if atomic.LoadPointer(&slot.typ) != nil {
-			return 0, errLockFreeFull
+			return 0, errBatchCASFail
 		}
 	}
 
 	// 尝试更新队列尾部位置
-	newTail := tail + uint64(available)
+	newTail := tail + num
 	if !q.tail.CompareAndSwap(tail, newTail) {
 		return 0, errBatchCASFail
 	}
 
 	// 批量写入数据到队列
-	for i := 0; i < available; i++ {
+	for i := uint64(0); i < num; i++ {
 		tmp := newEface(vals[i])
-		slot := &q.data[(tail+uint64(i))&mask]
+		slot := q.slot(tail + i)
 		atomic.StorePointer(&slot.data, tmp.data)
 		atomic.StorePointer(&slot.typ, tmp.typ)
 	}
-	return available, nil
+	return int(num), nil
 }
 
 // BatchPop 从队列取出队头多个元素.
@@ -243,23 +247,23 @@ func (q *LockFree) BatchPop(count int) []any {
 	if available > count {
 		available = count
 	}
-	mask := q.mask
-	for i := 0; i < available; i++ {
-		slot := &q.data[(head+uint64(i))&mask]
+	num := uint64(available)
+	for i := uint64(0); i < num; i++ {
+		slot := q.slot(head + i)
 		slotTyp := atomic.LoadPointer(&slot.typ)
 		if slotTyp == nil {
-			available = i
+			num = i
 			break
 		}
 	}
-	newHead := head + uint64(available)
+	newHead := head + num
 	if !q.head.CompareAndSwap(head, newHead) {
 		return nil
 	}
 
-	result := make([]any, 0, available)
-	for i := 0; i < available; i++ {
-		slot := &q.data[(head+uint64(i))&mask]
+	result := make([]any, 0, num)
+	for i := uint64(0); i < num; i++ {
+		slot := q.slot(head + i)
 		data := atomic.SwapPointer(&slot.data, nil)
 		typ := atomic.SwapPointer(&slot.typ, nil)
 		result = append(result, newAny(typ, data))
@@ -272,11 +276,10 @@ func (q *LockFree) Head() (val any, ok bool) {
 	for {
 		tail := q.tail.Load()
 		head := q.head.Load()
-		mask := q.mask
 		if head == tail {
 			return nil, false // 队列为空。
 		}
-		slot := &q.data[head&mask]
+		slot := q.slot(head)
 		typ := atomic.LoadPointer(&slot.typ)
 		data := atomic.LoadPointer(&slot.data)
 		if typ == nil {
@@ -297,12 +300,11 @@ func (q *LockFree) Tail() (val any, ok bool) {
 	for {
 		tail := q.tail.Load()
 		head := q.head.Load()
-		mask := q.mask
 		if head == tail {
 			return nil, false // 队列为空。
 		}
 		// tail-1，前面push之后tail=tail+1增加了，这里的实际地址是tail-1
-		slot := &q.data[(tail-1)&mask]
+		slot := q.slot(tail - 1)
 		typ := atomic.LoadPointer(&slot.typ)
 		data := atomic.LoadPointer(&slot.data)
 		if typ == nil {
@@ -318,19 +320,18 @@ func (q *LockFree) Tail() (val any, ok bool) {
 	}
 }
 
-// All 返回队列所有元素，并发读写影响性能
+// All 返回队列所有元素快照，遇到并发读写未完成写入数据则返回，仅用于测试。
 func (q *LockFree) All() []any {
 	for {
 		tail := q.tail.Load()
 		head := q.head.Load()
-		mask := q.mask
 		if head == tail {
 			return nil // 队列为空。
 		}
 		result := make([]any, 0, tail-head)
 
 		for i := head; i < tail; i++ {
-			slot := &q.data[i&mask]
+			slot := q.slot(i)
 			typ := atomic.LoadPointer(&slot.typ)
 			data := atomic.LoadPointer(&slot.data)
 			if typ == nil {
@@ -350,20 +351,26 @@ func (q *LockFree) All() []any {
 
 // Clean 清空队列。
 func (q *LockFree) Clean() {
-	var head, tail uint64
-	for {
-		tail = q.tail.Load()
-		head = q.head.Load()
-		if head == tail {
-			return // 队列为空。
-		}
-		if q.head.CompareAndSwap(head, tail) {
-			break
-		}
-	}
-	for i := head; i < tail; i++ {
-		slot := &q.data[i&q.mask]
-		atomic.StorePointer(&slot.data, nil)
-		atomic.StorePointer(&slot.typ, nil)
+	for !q.Empty() {
+		q.BatchPop(q.Len())
 	}
 }
+
+// func (q *LockFree) Clean() {
+// 	var head, tail uint64
+// 	for {
+// 		tail = q.tail.Load()
+// 		head = q.head.Load()
+// 		if head == tail {
+// 			return // 队列为空。
+// 		}
+// 		if q.head.CompareAndSwap(head, tail) {
+// 			break
+// 		}
+// 	}
+// 	for i := head; i < tail; i++ {
+// 		slot := &q.data[i&q.mask]
+// 		atomic.StorePointer(&slot.data, nil)
+// 		atomic.StorePointer(&slot.typ, nil)
+// 	}
+// }

@@ -21,12 +21,33 @@ type typeEntry[T any] struct {
 	// pop时，先检测 pos == head+1,（+1是因为push写入把pos+1发布），
 	// 再 CAS(head+1)预约该位置，取出数据，
 	// 最后通过 pos = head+mark+1 发布,(+mark+1是下一轮push时tail==pos位置)
+	//
+	// 假设已经初始化队列cap=4，{{0,0},{1,0},{2,0},{3,0}}
+	// 第 1 次 push(10):
+	// pos变化：[0,1,2,3] -> [1,1,2,3],
+	// 队列为：{{1,10},{1,0},{2,0},{3,0}}，head=0,tail=1
+	// 第 2 次 push(20):
+	// pos变化：[1,1,2,3] -> [1,2,2,3]
+	// 队列为：{{1,10},{2,20},{2,0},{3,0}}，head=0,tail=2
+	// 第 3 次 pop:
+	// pos变化：[1,2,2,3] -> [4,2,2,3]
+	// 队列为：{{4,0},{2,20},{2,0},{3,0}}，head=1,tail=2
+	// 第 4 次 push(30):
+	// pos变化：[4,2,2,3] -> [4,2,3,3]
+	// 队列为：{{4,0},{2,30},{3,30},{3,0}}，head=1,tail=3
+	// 第 5 次 pop:
+	// pos变化：[4,2,3,3] -> [4,5,3,3]
+	// 队列为：{{4,0},{5,0},{3,30},{3,0}}，head=2,tail=3
 	pos   atomic.Uint64
 	value T
 }
 
 func (q *typeEntry[T]) getPos() uint64 {
 	return q.pos.Load()
+}
+
+func (q *typeEntry[T]) posEqual(pos uint64) bool {
+	return q.pos.Load() == pos
 }
 
 // 统一储存，先存值，再存pos
@@ -89,6 +110,7 @@ func (q *Type[T]) lazyInit(cap int) {
 		q.tail.Store(0)
 		q.mask = mask
 		q.entries = make([]typeEntry[T], mask+1)
+		// 给每个entry编号，从0开始，直到 mask+1
 		for i := range q.entries {
 			q.entries[i].pos.Store(uint64(i))
 		}
@@ -130,7 +152,7 @@ func (q *Type[T]) Push(val T) bool {
 			return false // 队列已满。
 		}
 		slot = q.slot(tail)
-		if slot.getPos() == tail {
+		if slot.posEqual(tail) {
 			if q.tail.CompareAndSwap(tail, tail+1) {
 				break
 			}
@@ -169,7 +191,7 @@ func (q *Type[T]) Pop() (val T, ok bool) {
 			return zero, false // 队列为空。
 		}
 		slot = q.slot(head)
-		if slot.getPos() == head+1 {
+		if slot.posEqual(head + 1) {
 			if q.head.CompareAndSwap(head, head+1) {
 				break
 			}
@@ -217,30 +239,31 @@ func (q *Type[T]) BatchPush(vals ...T) (n int, err error) {
 	}
 
 	// 预检测所有槽位是否可用
-	for i := 0; i < available; i++ {
-		curPos := tail + uint64(i)
+	num := uint64(available)
+	for i := uint64(0); i < num; i++ {
+		curPos := tail + i
 		slot := q.slot(curPos)
-		if slot.pos.Load() != curPos {
-			available = i
+		if !slot.posEqual(curPos) {
+			num = i
 			break
 		}
 	}
 
 	// 尝试更新队列尾部位置
-	newTail := tail + uint64(available)
+	newTail := tail + num
 	if !q.tail.CompareAndSwap(tail, newTail) {
 		return 0, errBatchCASFail
 	}
 
 	// 批量写入数据到队列
-	for i := 0; i < available; i++ {
-		curPos := tail + uint64(i)
+	for i := uint64(0); i < num; i++ {
+		curPos := tail + i
 		slot := q.slot(curPos)
 		slot.store(curPos+1, vals[i])
 		// slot.value = vals[i]
 		// slot.pos.Store(curPos + 1)
 	}
-	return available, nil
+	return int(num), nil
 }
 
 // BatchPop 从队列取出队头多个元素.
@@ -260,24 +283,24 @@ func (q *Type[T]) BatchPop(count int) []T {
 	if available > count {
 		available = count
 	}
-	// mask := q.mask
-	for i := 0; i < available; i++ {
-		curPos := head + uint64(i)
+	num := uint64(available)
+	for i := uint64(0); i < num; i++ {
+		curPos := head + i
 		slot := q.slot(curPos)
-		if slot.getPos() != curPos+1 {
-			available = i
+		if !slot.posEqual(curPos + 1) {
+			num = i
 			break
 		}
 	}
-	newHead := head + uint64(available)
+	newHead := head + num
 	if !q.head.CompareAndSwap(head, newHead) {
 		return nil
 	}
 
-	result := make([]T, available)
+	result := make([]T, num)
 	var zero T
-	for i := 0; i < available; i++ {
-		curPos := head + uint64(i)
+	for i := uint64(0); i < num; i++ {
+		curPos := head + i
 		slot := q.slot(curPos)
 		result[i] = slot.value
 		slot.store(curPos+q.mask+1, zero)
@@ -320,7 +343,7 @@ func (q *Type[T]) Tail() (val T, ok bool) {
 	return zero, false
 }
 
-// All 返回队列所有元素，并发读写影响性能
+// All 返回队列所有元素，并发读写影响性能,仅用于测试。
 func (q *Type[T]) All() []T {
 	for {
 		tail := q.tail.Load()
@@ -348,22 +371,25 @@ func (q *Type[T]) All() []T {
 
 // Clean 清空队列。
 func (q *Type[T]) Clean() {
-	var head, tail uint64
-	for {
-		tail = q.tail.Load()
-		head = q.head.Load()
-		if head == tail {
-			return // 队列为空。
-		}
-		if q.head.CompareAndSwap(head, tail) {
-			break
-		}
+	for !q.Empty() {
+		q.BatchPop(q.Len())
 	}
-	var zero T
-	for i := head; i < tail; i++ {
-		slot := q.slot(i)
-		slot.store(i+q.mask+1, zero)
-		// slot.value = zero
-		// slot.pos.Store(i + q.mask + 1)
-	}
+	// var head, tail uint64
+	// for {
+	// 	tail = q.tail.Load()
+	// 	head = q.head.Load()
+	// 	if head == tail {
+	// 		return // 队列为空。
+	// 	}
+	// 	if q.head.CompareAndSwap(head, tail) {
+	// 		break
+	// 	}
+	// }
+	// var zero T
+	// for i := head; i < tail; i++ {
+	// 	slot := q.slot(i)
+	// 	slot.store(i+q.mask+1, zero)
+	// 	// slot.value = zero
+	// 	// slot.pos.Store(i + q.mask + 1)
+	// }
 }
