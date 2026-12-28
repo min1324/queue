@@ -250,8 +250,7 @@ func (q *LockFree) BatchPop(count int) []any {
 	num := uint64(available)
 	for i := uint64(0); i < num; i++ {
 		slot := q.slot(head + i)
-		slotTyp := atomic.LoadPointer(&slot.typ)
-		if slotTyp == nil {
+		if atomic.LoadPointer(&slot.typ) == nil {
 			num = i
 			break
 		}
@@ -351,26 +350,34 @@ func (q *LockFree) All() []any {
 
 // Clean 清空队列。
 func (q *LockFree) Clean() {
-	for !q.Empty() {
-		q.BatchPop(q.Len())
+	var head, tail uint64
+	for {
+		tail = q.tail.Load()
+		head = q.head.Load()
+		if tail == head {
+			return // 队列为空。
+		}
+		needContinue := false
+		// uint64是无符号整数必定>=0,如果head==0,i>=head恒成立不会退出循环。
+		// 所以下标i从tail开始,读取slot要i-1
+		for i := tail; i > head; i-- {
+			// for i := head; i < tail; i++ {
+			slot := q.slot(i - 1)
+			if atomic.LoadPointer(&slot.typ) == nil {
+				needContinue = true
+				break
+			}
+		}
+		if needContinue {
+			continue
+		}
+		if q.head.CompareAndSwap(head, tail) {
+			break
+		}
+	}
+	for i := head; i < tail; i++ {
+		slot := q.slot(i)
+		atomic.StorePointer(&slot.data, nil)
+		atomic.StorePointer(&slot.typ, nil)
 	}
 }
-
-// func (q *LockFree) Clean() {
-// 	var head, tail uint64
-// 	for {
-// 		tail = q.tail.Load()
-// 		head = q.head.Load()
-// 		if head == tail {
-// 			return // 队列为空。
-// 		}
-// 		if q.head.CompareAndSwap(head, tail) {
-// 			break
-// 		}
-// 	}
-// 	for i := head; i < tail; i++ {
-// 		slot := &q.data[i&q.mask]
-// 		atomic.StorePointer(&slot.data, nil)
-// 		atomic.StorePointer(&slot.typ, nil)
-// 	}
-// }

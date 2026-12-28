@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"math/rand"
 	"runtime"
 	"sync"
 	"testing"
@@ -11,9 +12,9 @@ import (
 const (
 
 	// stressTestCap 压力测试队列容量
-	stressTestShortCap  = 1<<6 - 1
-	stressTestMiddleCap = 1<<10 - 1
-	stressTestLargeCap  = 1<<15 - 1
+	stressTestShortCap  = 1 << 6
+	stressTestMiddleCap = 1 << 10
+	stressTestLargeCap  = 1 << 15
 	// shortTestCap 短测试队列容量
 )
 
@@ -91,7 +92,7 @@ func bPop1Goroutine(b *testing.B, q Interface) {
 }
 
 func bPushPop1Goroutine(b *testing.B, q Interface) {
-	q.Init(b.N)
+	q.Init(stressTestLargeCap)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		q.Push(i)
@@ -139,7 +140,7 @@ func bProducerConsumer(b *testing.B, q Interface) {
 }
 
 func bMultiProducerConsumer(b *testing.B, q Interface) {
-	q.Init(stressTestLargeCap)
+	q.Init(stressTestMiddleCap)
 
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
@@ -154,10 +155,9 @@ func bMultiProducerConsumer(b *testing.B, q Interface) {
 	})
 }
 
-func bBatch(b *testing.B, q Interface) {
-	batchSize := 100
-	var queueSize = 100 * 100
-	q.Init(queueSize)
+func bBatchShort(b *testing.B, q Interface) {
+	queueSize := stressTestShortCap
+	q.Init(queueSize << 2)
 
 	// 预填充数据
 	vals := make([]any, queueSize)
@@ -167,34 +167,35 @@ func bBatch(b *testing.B, q Interface) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		q.BatchPush(vals...)
-		q.BatchPop(batchSize)
+		if rand.Intn(2) == 0 {
+			q.BatchPush(vals...)
+		} else {
+			q.BatchPop(queueSize)
+		}
 	}
 }
 
 func bBatchConcurrent(b *testing.B, q Interface) {
 	var (
-		batchSize = 1 << 10
+		batchSize = stressTestMiddleCap
 	)
 
-	q.Init(stressTestLargeCap)
-
+	q.Init(batchSize << 2)
+	// 准备批量数据
+	vals := make([]any, batchSize)
+	for i := 0; i < batchSize; i++ {
+		vals[i] = i
+	}
+	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
-		i := 0
-		for pb.Next() {
-			// 准备批量数据
-			vals := make([]any, batchSize)
-			for j := 0; j < batchSize; j++ {
-				v := i*batchSize + j
-				vals[j] = &v
+		if rand.Intn(2) == 0 {
+			for pb.Next() {
+				q.BatchPush(vals...)
 			}
-			i++
-
-			// 批量推送
-			q.BatchPush(vals...)
-
-			// 批量弹出
-			q.BatchPop(batchSize)
+		} else {
+			for pb.Next() {
+				q.BatchPop(batchSize)
+			}
 		}
 	})
 }
@@ -206,25 +207,23 @@ func bClean(b *testing.B, q Interface) {
 	q.Init(queueSize)
 
 	// 预填充数据
+	vals := make([]any, queueSize)
 	for i := 0; i < queueSize; i++ {
-		q.Push(i)
+		vals[i] = i
 	}
-
+	q.BatchPush(vals...)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		q.Clean()
 		// 重新填充数据
-		for j := 0; j < queueSize; j++ {
-			q.Push(j)
-		}
+		q.BatchPush(vals...)
 	}
 }
 
 func bHead(b *testing.B, q Interface) {
-
 	q.Init(stressTestShortCap)
 	q.Push(2)
-
+	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			_, _ = q.Head()
@@ -235,7 +234,7 @@ func bHead(b *testing.B, q Interface) {
 func bTail(b *testing.B, q Interface) {
 	q.Init(stressTestShortCap)
 	q.Push(2)
-
+	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			_, _ = q.Tail()
@@ -287,7 +286,7 @@ func BenchmarkMultiProducerConsumer_LockFree(b *testing.B) {
 
 // 性能测试：测量批量操作的吞吐量
 func BenchmarkPopBatch_LockFree(b *testing.B) {
-	bBatch(b, &queue.LockFree{})
+	bBatchShort(b, &queue.LockFree{})
 }
 
 func BenchmarkBatchConcurrent_LockFree(b *testing.B) {
@@ -338,7 +337,7 @@ func BenchmarkMultiProducerConsumer_testQueue(b *testing.B) {
 }
 
 func BenchmarkPopBatch_testQueue(b *testing.B) {
-	bBatch(b, &testQueue{})
+	bBatchShort(b, &testQueue{})
 }
 func BenchmarkBatchConcurrent_testQueue(b *testing.B) {
 	bBatchConcurrent(b, &testQueue{})
@@ -436,7 +435,7 @@ func BenchmarkMultiProducerConsumer_MuxRing(b *testing.B) {
 }
 
 func BenchmarkPopBatch_MuxRing(b *testing.B) {
-	bBatch(b, &queue.MuxRing[any]{})
+	bBatchShort(b, &queue.MuxRing[any]{})
 }
 
 func BenchmarkBatchConcurrent_MuxRing(b *testing.B) {

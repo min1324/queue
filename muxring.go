@@ -89,12 +89,12 @@ func (q *MuxRing[T]) Cap() int {
 
 // Empty 返回队列是否为空.
 func (q *MuxRing[T]) Empty() bool {
-	return q.tail.Load() == q.head.Load()
+	return q.Len() == 0
 }
 
 // Full 返回队列是否已满.
 func (q *MuxRing[T]) Full() bool {
-	return q.tail.Load() == q.head.Load()+q.cap
+	return q.Len() == q.Cap()
 }
 
 // Push 向队列尾部添加一个元素.
@@ -130,11 +130,14 @@ func (q *MuxRing[T]) Pop() (val T, ok bool) {
 	if tail == head {
 		return val, false
 	}
+	// 如果并发push还没完成写入数据，LoadAndDelete返回nil,false
+	// 所以 push 先增tail，再写入数据是安全的.
+	// 只有 push 完成写入数据，pop 才能成功删除数据.
 	val, ok = q.slot(head).LoadAndDelete()
 	if ok {
 		q.head.Add(1)
 	}
-	return val, true
+	return val, ok
 }
 
 // BatchPush 向队列尾部添加多个元素.非全量写入时，返回实际写入的元素个数.
@@ -142,11 +145,7 @@ func (q *MuxRing[T]) BatchPush(val ...T) (int, error) {
 	if len(val) < 1 {
 		return 0, nil
 	}
-
-	tail := q.tail.Load()
-	head := q.head.Load()
-	availbale := int(q.cap - (tail - head))
-	if availbale < 0 {
+	if q.Full() && q.Cap() > 0 {
 		return 0, errMuxRingFull
 	}
 	q.pushMux.Lock()
@@ -154,18 +153,18 @@ func (q *MuxRing[T]) BatchPush(val ...T) (int, error) {
 	if q.data == nil {
 		q.initInLock(DefaultCap)
 	}
-
-	tail = q.tail.Load()
-	head = q.head.Load()
-	availbale = int(q.cap - (tail - head))
-	if availbale < 0 {
+	if q.Full() { // 修复: 队列已满
 		return 0, errMuxRingFull
 	}
+	availbale := int(q.Cap() - q.Len())
 	if availbale > len(val) {
 		availbale = len(val)
 	}
+	// 先更新tail，再写入数据,提高pop的并发性
+	// 先增tail, 并发 pop 读到 tail,由于 push 还没完成写入数据，
+	// pop中LoadAndDelete返回nil,false，所以 push 先增tail，再写入数据是安全的.
+	tail := q.tail.Load()
 	q.tail.Add(uint64(availbale))
-	// mask := q.mask
 	for i := 0; i < availbale; i++ {
 		q.slot(tail + uint64(i)).store(val[i])
 	}
@@ -180,17 +179,15 @@ func (q *MuxRing[T]) BatchPop(count int) []T {
 	}
 	q.popMux.Lock()
 	defer q.popMux.Unlock()
-	tail := q.tail.Load()
-	head := q.head.Load()
-	if head >= tail {
+	if q.Empty() {
 		return nil
 	}
-	availbale := int(tail - head)
+	availbale := q.Len()
 	if availbale > count {
 		availbale = count
 	}
+	head := q.head.Load()
 	result := make([]T, 0, availbale)
-	// mask := q.mask
 	for i := 0; i < availbale; i++ {
 		v, ok := q.slot(head + uint64(i)).LoadAndDelete()
 		if !ok {
@@ -315,6 +312,7 @@ func lockBoth(a, b sync.Locker) (unlock func()) {
 // }
 
 type muxEntry[T any] struct {
+	_ [8]byte
 	// 是否被使用
 	// 读操作必须先判断是否被使用，然后再读取
 	// 写操作必须先写数据，然后才设置被使用

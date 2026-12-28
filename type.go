@@ -14,6 +14,7 @@ func NewType[T any](cap int) *Type[T] {
 }
 
 type typeEntry[T any] struct {
+	_ [8]byte // 独占缓存行，避免伪共享
 	// pos 是一个递增值
 	// 初始化时，给每个 typeEntry 编号，从0开始，直到 mark+1
 	// push时，先检测 pos == tail，再 CAS(tail+1)预约该位置
@@ -371,25 +372,33 @@ func (q *Type[T]) All() []T {
 
 // Clean 清空队列。
 func (q *Type[T]) Clean() {
-	for !q.Empty() {
-		q.BatchPop(q.Len())
+	var head, tail uint64
+	for {
+		tail = q.tail.Load()
+		head = q.head.Load()
+		if tail == head {
+			return // 队列为空。
+		}
+		needContinue := false
+		// uint64是无符号整数必定>=0,如果head==0,i>=head恒成立不会退出循环。
+		// 所以下标i从tail开始,读取slot要i-1
+		for i := tail; i > head; i-- {
+			// for i := head; i < tail; i++ {
+			if !q.slot(i - 1).posEqual(i) {
+				needContinue = true
+				break
+			}
+		}
+		if needContinue {
+			continue
+		}
+		if q.head.CompareAndSwap(head, tail) {
+			break
+		}
 	}
-	// var head, tail uint64
-	// for {
-	// 	tail = q.tail.Load()
-	// 	head = q.head.Load()
-	// 	if head == tail {
-	// 		return // 队列为空。
-	// 	}
-	// 	if q.head.CompareAndSwap(head, tail) {
-	// 		break
-	// 	}
-	// }
-	// var zero T
-	// for i := head; i < tail; i++ {
-	// 	slot := q.slot(i)
-	// 	slot.store(i+q.mask+1, zero)
-	// 	// slot.value = zero
-	// 	// slot.pos.Store(i + q.mask + 1)
-	// }
+	var zero T
+	for i := head; i < tail; i++ {
+		slot := q.slot(i)
+		slot.store(i+q.mask+1, zero)
+	}
 }

@@ -64,35 +64,44 @@
 ## 4. 测试
 
 ```
-cpu: Intel(R) N150
-BenchmarkPushCapSmall_LockFree-4             	12400906	        91.43 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPushCapMedium_LockFree-4            	12901837	        91.68 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPushCapLarge_LockFree-4             	12617301	        92.57 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPush1Goroutine_LockFree-4           	24324646	        41.41 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPop1Goroutine_LockFree-4            	53714510	        22.39 ns/op	       0 B/op	       0 allocs/op
-BenchmarkPushPop1Goroutine_LockFree-4        	22551723	        50.96 ns/op	       7 B/op	       0 allocs/op
-BenchmarkProducerConsumer_LockFree-4         	11789658	       103.8 ns/op	       8 B/op	       1 allocs/op
-BenchmarkMultiProducerConsumer_LockFree-4    	 6969956	       167.6 ns/op	       7 B/op	       0 allocs/op
-BenchmarkHead_LockFree-4                     	23064110	        51.84 ns/op	       0 B/op	       0 allocs/op
-BenchmarkTail_LockFree-4                     	21549607	        56.38 ns/op	       0 B/op	       0 allocs/op
-BenchmarkPushCapSmall_testQueue-4            	10833500	       110.4 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPushCapMedium_testQueue-4           	10822053	       109.7 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPushCapLarge_testQueue-4            	10584645	       112.5 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPush1Goroutine_testQueue-4          	44738331	        26.71 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPop1Goroutine_testQueue-4           	72599545	        16.55 ns/op	       0 B/op	       0 allocs/op
-BenchmarkPushPop1Goroutine_testQueue-4       	29588920	        40.00 ns/op	       7 B/op	       0 allocs/op
-BenchmarkProducerConsumer_testQueue-4        	 7640978	       137.2 ns/op	       8 B/op	       1 allocs/op
-BenchmarkMultiProducerConsumer_testQueue-4   	 5759338	       210.0 ns/op	       7 B/op	       0 allocs/op
-BenchmarkHead_testQueue-4                    	21185792	        57.34 ns/op	       0 B/op	       0 allocs/op
-BenchmarkTail_testQueue-4                    	23496330	        51.51 ns/op	       0 B/op	       0 allocs/op
-BenchmarkPushCapSmall_MuxRing-4              	 7751680	       158.6 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPushCapMedium_MuxRing-4             	 7732531	       158.7 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPushCapLarge_MuxRing-4              	 7950768	       156.1 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPush1Goroutine_MuxRing-4            	31013254	        47.36 ns/op	       7 B/op	       0 allocs/op
-BenchmarkPop1Goroutine_MuxRing-4             	27687956	        43.41 ns/op	       0 B/op	       0 allocs/op
-BenchmarkPushPop1Goroutine_MuxRing-4         	15127050	        77.35 ns/op	       7 B/op	       0 allocs/op
-BenchmarkProducerConsumer_MuxRing-4          	 4123518	       296.0 ns/op	       8 B/op	       1 allocs/op
-BenchmarkMultiProducerConsumer_MuxRing-4     	 4463695	       267.9 ns/op	       7 B/op	       0 allocs/op
-BenchmarkHead_MuxRing-4                      	 8374971	       142.5 ns/op	       0 B/op	       0 allocs/op
-BenchmarkTail_MuxRing-4                      	 7899106	       151.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPushCapSmall_LockFree-12              	10820695	        94.20 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPushCapMedium_LockFree-12             	12095018	        89.08 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPushCapLarge_LockFree-12              	12513451	        89.00 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPush1Goroutine_LockFree-12            	41511861	        28.28 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPop1Goroutine_LockFree-12             	67540946	        17.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPushPop1Goroutine_LockFree-12         	26633522	        45.68 ns/op	       7 B/op	       0 allocs/op
+BenchmarkProducerConsumer_LockFree-12          	10760931	        99.39 ns/op	       7 B/op	       0 allocs/op
+BenchmarkMultiProducerConsumer_LockFree-12     	 5665615	       197.1 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPopBatch_LockFree-12                  	   96156	     11907 ns/op	    7348 B/op	       0 allocs/op
+BenchmarkBatchConcurrent_LockFree-12           	 7746117	       151.3 ns/op	      13 B/op	       0 allocs/op
+BenchmarkClean_LockFree-12                     	  681051	      1595 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHead_LockFree-12                      	33410455	        35.25 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTail_LockFree-12                      	31207738	        38.67 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPushCapSmall_testQueue-12             	13359949	        79.45 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPushCapMedium_testQueue-12            	13815207	        76.28 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPushCapLarge_testQueue-12             	16924100	        75.67 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPush1Goroutine_testQueue-12           	55048648	        20.02 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPop1Goroutine_testQueue-12            	93276330	        13.05 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPushPop1Goroutine_testQueue-12        	34480082	        34.89 ns/op	       7 B/op	       0 allocs/op
+BenchmarkProducerConsumer_testQueue-12         	11076823	        98.41 ns/op	       8 B/op	       1 allocs/op
+BenchmarkMultiProducerConsumer_testQueue-12    	 7008190	       162.2 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPopBatch_testQueue-12                 	  160377	      6890 ns/op	    7365 B/op	       0 allocs/op
+BenchmarkBatchConcurrent_testQueue-12          	92057914	        21.65 ns/op	       1 B/op	       0 allocs/op
+BenchmarkClean_testQueue-12                    	 1392064	       852.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHead_testQueue-12                     	61437639	        19.19 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTail_testQueue-12                     	61715695	        19.57 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPushCapSmall_MuxRing-12               	10768357	       102.9 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPushCapMedium_MuxRing-12              	10613372	       111.9 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPushCapLarge_MuxRing-12               	11082696	       110.3 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPush1Goroutine_MuxRing-12             	37454468	        29.47 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPop1Goroutine_MuxRing-12              	34865882	        34.57 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPushPop1Goroutine_MuxRing-12          	18472024	        65.93 ns/op	       7 B/op	       0 allocs/op
+BenchmarkProducerConsumer_MuxRing-12           	 8478360	       150.1 ns/op	       8 B/op	       1 allocs/op
+BenchmarkMultiProducerConsumer_MuxRing-12      	 7412938	       151.8 ns/op	       7 B/op	       0 allocs/op
+BenchmarkPopBatch_MuxRing-12                   	  198628	      6347 ns/op	    7389 B/op	       0 allocs/op
+BenchmarkBatchConcurrent_MuxRing-12            	29795232	        40.50 ns/op	      16 B/op	       0 allocs/op
+BenchmarkClean_MuxRing-12                      	 1474897	       810.1 ns/op	      56 B/op	       3 allocs/op
+BenchmarkHead_MuxRing-12                       	14493505	        82.26 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTail_MuxRing-12                       	14244811	        87.20 ns/op	       0 B/op	       0 allocs/op
+PASS
 ```
