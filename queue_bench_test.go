@@ -18,7 +18,7 @@ const (
 	// shortTestCap 短测试队列容量
 )
 
-type NormalMux = MuxRing
+type NormalMux = MuxRing[any]
 type testQueue = queue.Type[any]
 
 // ============================================================
@@ -242,69 +242,6 @@ func bTail(b *testing.B, q Interface) {
 	})
 }
 
-// ====================================================== LockFree ======================================================
-
-// BenchmarkPushCapSmall_LockFree 小容量队列 LockFree Push 性能
-func BenchmarkPushCapSmall_LockFree(b *testing.B) {
-	bPushCapSmall(b, &queue.LockFree{})
-}
-
-// BenchmarkPushCapMedium_LockFree 中容量队列 LockFree Push 性能
-func BenchmarkPushCapMedium_LockFree(b *testing.B) {
-	bPushCapMedium(b, &queue.LockFree{})
-}
-
-// BenchmarkPushCapLarge_LockFree 大容量队列 LockFree Push 性能
-func BenchmarkPushCapLarge_LockFree(b *testing.B) {
-	bPushCapLarge(b, &queue.LockFree{})
-}
-
-// BenchmarkPush1Goroutine_LockFree 单协程 LockFree Push 性能
-func BenchmarkPush1Goroutine_LockFree(b *testing.B) {
-	bPush1Goroutine(b, &queue.LockFree{})
-}
-
-// BenchmarkPop1Goroutine_LockFree 单协程 LockFree Pop 性能
-func BenchmarkPop1Goroutine_LockFree(b *testing.B) {
-	bPop1Goroutine(b, &queue.LockFree{})
-}
-
-// BenchmarkPushPop1Goroutine_LockFree 单协程 LockFree 交替 Push/Pop 性能
-func BenchmarkPushPop1Goroutine_LockFree(b *testing.B) {
-	bPushPop1Goroutine(b, &queue.LockFree{})
-}
-
-// BenchmarkProducerConsumer_LockFree 经典生产者-消费者模式 (LockFree)
-func BenchmarkProducerConsumer_LockFree(b *testing.B) {
-	bProducerConsumer(b, &queue.LockFree{})
-}
-
-// BenchmarkMultiProducerConsumer_LockFree 多生产者多消费者模式 (LockFree)
-func BenchmarkMultiProducerConsumer_LockFree(b *testing.B) {
-	bMultiProducerConsumer(b, &queue.LockFree{})
-}
-
-// 性能测试：测量批量操作的吞吐量
-func BenchmarkPopBatch_LockFree(b *testing.B) {
-	bBatchShort(b, &queue.LockFree{})
-}
-
-func BenchmarkBatchConcurrent_LockFree(b *testing.B) {
-	bBatchConcurrent(b, &queue.LockFree{})
-}
-
-// BenchmarkClean 测试 Clean 方法的性能
-func BenchmarkClean_LockFree(b *testing.B) {
-	bClean(b, &queue.LockFree{})
-}
-
-func BenchmarkHead_LockFree(b *testing.B) {
-	bHead(b, &queue.LockFree{})
-}
-func BenchmarkTail_LockFree(b *testing.B) {
-	bTail(b, &queue.LockFree{})
-}
-
 // ===================================== testQueue =====================================
 
 func BenchmarkPushCapSmall_testQueue(b *testing.B) {
@@ -354,151 +291,51 @@ func BenchmarkTail_testQueue(b *testing.B) {
 	bTail(b, &testQueue{})
 }
 
-// // ==================================== RefQueue =====================================
+// ==================================== NormalMux =====================================
 
-// func BenchmarkPushCapSmall_Reference(b *testing.B) {
-// 	bPushCapSmall(b, &Reference{})
-// }
-
-// func BenchmarkPushCapMedium_Reference(b *testing.B) {
-// 	bPushCapMedium(b, &Reference{})
-// }
-
-// func BenchmarkPushCapLarge_Reference(b *testing.B) {
-// 	bPushCapLarge(b, &Reference{})
-// }
-// func BenchmarkPush1Goroutine_Reference(b *testing.B) {
-// 	bPush1Goroutine(b, &Reference{})
-// }
-
-// func BenchmarkPop1Goroutine_Reference(b *testing.B) {
-// 	bPop1Goroutine(b, &Reference{})
-// }
-
-// func BenchmarkPushPop1Goroutine_Reference(b *testing.B) {
-// 	bPushPop1Goroutine(b, &Reference{})
-// }
-// func BenchmarkProducerConsumer_Reference(b *testing.B) {
-// 	bProducerConsumer(b, &Reference{})
-// }
-// func BenchmarkMultiProducerConsumer_Reference(b *testing.B) {
-// 	bMultiProducerConsumer(b, &Reference{})
-// }
-
-// func BenchmarkPopBatch_Reference(b *testing.B) {
-// 	bBatch(b, &Reference{})
-// }
-// func BenchmarkBatchConcurrent_Reference(b *testing.B) {
-// 	bBatchConcurrent(b, &Reference{})
-// }
-// func BenchmarkClean_Reference(b *testing.B) {
-// 	bClean(b, &Reference{})
-// }
-
-// func BenchmarkHead_Reference(b *testing.B) {
-// 	bHead(b, &Reference{})
-// }
-
-// func BenchmarkTail_Reference(b *testing.B) {
-// 	bTail(b, &Reference{})
-// }
-
-// ===================================== MuxRing =====================================
-
-func BenchmarkPushCapSmall_MuxRing(b *testing.B) {
-	bPushCapSmall(b, &queue.MuxRing[any]{})
+func BenchmarkPushCapSmall_NormalMux(b *testing.B) {
+	bPushCapSmall(b, &NormalMux{})
 }
 
-func BenchmarkPushCapMedium_MuxRing(b *testing.B) {
-	bPushCapMedium(b, &queue.MuxRing[any]{})
+func BenchmarkPushCapMedium_NormalMux(b *testing.B) {
+	bPushCapMedium(b, &NormalMux{})
 }
 
-func BenchmarkPushCapLarge_MuxRing(b *testing.B) {
-	bPushCapLarge(b, &queue.MuxRing[any]{})
+func BenchmarkPushCapLarge_NormalMux(b *testing.B) {
+	bPushCapLarge(b, &NormalMux{})
 }
-func BenchmarkPush1Goroutine_MuxRing(b *testing.B) {
-	bPush1Goroutine(b, &queue.MuxRing[any]{})
-}
-
-func BenchmarkPop1Goroutine_MuxRing(b *testing.B) {
-	bPop1Goroutine(b, &queue.MuxRing[any]{})
+func BenchmarkPush1Goroutine_NormalMux(b *testing.B) {
+	bPush1Goroutine(b, &NormalMux{})
 }
 
-func BenchmarkPushPop1Goroutine_MuxRing(b *testing.B) {
-	bPushPop1Goroutine(b, &queue.MuxRing[any]{})
-}
-func BenchmarkProducerConsumer_MuxRing(b *testing.B) {
-	bProducerConsumer(b, &queue.MuxRing[any]{})
-}
-func BenchmarkMultiProducerConsumer_MuxRing(b *testing.B) {
-	bMultiProducerConsumer(b, &queue.MuxRing[any]{})
+func BenchmarkPop1Goroutine_NormalMux(b *testing.B) {
+	bPop1Goroutine(b, &NormalMux{})
 }
 
-func BenchmarkPopBatch_MuxRing(b *testing.B) {
-	bBatchShort(b, &queue.MuxRing[any]{})
+func BenchmarkPushPop1Goroutine_NormalMux(b *testing.B) {
+	bPushPop1Goroutine(b, &NormalMux{})
+}
+func BenchmarkProducerConsumer_NormalMux(b *testing.B) {
+	bProducerConsumer(b, &NormalMux{})
+}
+func BenchmarkMultiProducerConsumer_NormalMux(b *testing.B) {
+	bMultiProducerConsumer(b, &NormalMux{})
 }
 
-func BenchmarkBatchConcurrent_MuxRing(b *testing.B) {
-	bBatchConcurrent(b, &queue.MuxRing[any]{})
+func BenchmarkPopBatch_NormalMux(b *testing.B) {
+	bBatchShort(b, &NormalMux{})
+}
+func BenchmarkBatchConcurrent_NormalMux(b *testing.B) {
+	bBatchConcurrent(b, &NormalMux{})
+}
+func BenchmarkClean_NormalMux(b *testing.B) {
+	bClean(b, &NormalMux{})
 }
 
-func BenchmarkClean_MuxRing(b *testing.B) {
-	bClean(b, &queue.MuxRing[any]{})
+func BenchmarkHead_NormalMux(b *testing.B) {
+	bHead(b, &NormalMux{})
 }
 
-func BenchmarkHead_MuxRing(b *testing.B) {
-	bHead(b, &queue.MuxRing[any]{})
+func BenchmarkTail_NormalMux(b *testing.B) {
+	bTail(b, &NormalMux{})
 }
-
-func BenchmarkTail_MuxRing(b *testing.B) {
-	bTail(b, &queue.MuxRing[any]{})
-}
-
-// // ==================================== NormalMux =====================================
-
-// func BenchmarkPushCapSmall_NormalMux(b *testing.B) {
-// 	bPushCapSmall(b, &NormalMux{})
-// }
-
-// func BenchmarkPushCapMedium_NormalMux(b *testing.B) {
-// 	bPushCapMedium(b, &NormalMux{})
-// }
-
-// func BenchmarkPushCapLarge_NormalMux(b *testing.B) {
-// 	bPushCapLarge(b, &NormalMux{})
-// }
-// func BenchmarkPush1Goroutine_NormalMux(b *testing.B) {
-// 	bPush1Goroutine(b, &NormalMux{})
-// }
-
-// func BenchmarkPop1Goroutine_NormalMux(b *testing.B) {
-// 	bPop1Goroutine(b, &NormalMux{})
-// }
-
-// func BenchmarkPushPop1Goroutine_NormalMux(b *testing.B) {
-// 	bPushPop1Goroutine(b, &NormalMux{})
-// }
-// func BenchmarkProducerConsumer_NormalMux(b *testing.B) {
-// 	bProducerConsumer(b, &NormalMux{})
-// }
-// func BenchmarkMultiProducerConsumer_NormalMux(b *testing.B) {
-// 	bMultiProducerConsumer(b, &NormalMux{})
-// }
-
-// func BenchmarkPopBatch_NormalMux(b *testing.B) {
-// 	bBatch(b, &NormalMux{})
-// }
-// func BenchmarkBatchConcurrent_NormalMux(b *testing.B) {
-// 	bBatchConcurrent(b, &NormalMux{})
-// }
-// func BenchmarkClean_NormalMux(b *testing.B) {
-// 	bClean(b, &NormalMux{})
-// }
-
-// func BenchmarkHead_NormalMux(b *testing.B) {
-// 	bHead(b, &NormalMux{})
-// }
-
-// func BenchmarkTail_NormalMux(b *testing.B) {
-// 	bTail(b, &NormalMux{})
-// }

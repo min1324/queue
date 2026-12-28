@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 )
 
-// NewType 创建一个无锁环形缓冲区队列。
-func NewType[T any](cap int) *Type[T] {
+// New 创建一个无锁环形缓冲区队列。
+func New[T any](cap int) *Type[T] {
 	var q Type[T]
 	q.Init(cap)
 	return &q
@@ -233,7 +233,7 @@ func (q *Type[T]) BatchPush(vals ...T) (n int, err error) {
 	// 计算队列中可用的槽位数
 	available := int(q.cap - (tail - head))
 	if available < 1 {
-		return 0, errLockFreeFull // 队列已满。
+		return 0, errQueueFull // 队列已满。
 	}
 	if available > len(vals) {
 		available = len(vals)

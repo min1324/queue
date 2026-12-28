@@ -13,8 +13,8 @@ const (
 	cacheLineSize = 64
 )
 
-var errLockFreeFull error = errors.New("LockFree: queue full")
-var errBatchCASFail error = errors.New("LockFree: concurrent batch CAS failed")
+var errQueueFull error = errors.New("Type[T]: push in full queue.")
+var errBatchCASFail error = errors.New("Type[T]: concurrent Batch CAS failed.")
 
 type cacheLinePad [cacheLineSize]byte
 

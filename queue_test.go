@@ -11,17 +11,70 @@ import (
 	"github.com/min1324/queue"
 )
 
+// use for slice
+const (
+	// DefaultCap 是未提供容量时的默认队列容量。
+	// 选择2的幂次是为了高效的取模运算。
+	DefaultCap = queue.DefaultCap
+
+	// MaxCap 是队列的最大容量。
+	MaxCap = queue.MaxCap
+)
+
+// Interface use in stack,queue testing
+type Interface interface {
+	Queue
+
+	BatchPush(val ...any) (int, error)
+	BatchPop(count int) []any
+	Head() (value any, ok bool)
+	Tail() (value any, ok bool)
+	Full() bool
+	Empty() bool
+	Clean()
+	All() []any
+}
+
+// Queue 定义了带有容量管理的无锁队列接口。
+// 它扩展了基本的 Interface 接口，增加了查询和管理队列容量与长度的方法。
+type Queue interface {
+	// Push 将值添加到队列的头部（写入位置）。
+	// 成功添加返回 true，队列已满返回 false。
+	// 此操作是无锁的，可安全并发使用。
+	Push(value any) bool
+
+	// Pop 从队列的尾部（读取位置）移除并返回元素。
+	// 成功返回值和 true，队列为空返回 nil 和 false。
+	// 此操作是无锁的，可安全并发使用。
+	Pop() (value any, ok bool)
+
+	// Cap 返回队列的容量（最多可容纳的元素数量）。
+	// 如果队列未初始化，返回 0。
+	Cap() int
+
+	// Len 返回队列中当前的元素数量。
+	// 注意：在并发访问下，此值可能是近似值。
+	// 负数结果会被钳制为 0。
+	Len() int
+
+	// Init 使用指定容量初始化队列。
+	// 此方法只能调用一次，后续调用无效。
+	// 如果 cap < 1，将使用默认容量（256）。
+	// 如果未显式调用，将在首次 Push 操作时自动调用。
+	Init(cap int)
+}
+
 const (
 	testShortCap = 1 << 6
 	testCap      = 1 << 10
-	defaultCap   = queue.DefaultCap
 )
 
 func perQueue(t *testing.T, f func(t *testing.T, q Interface)) {
 	var arrQueue = [...]Interface{
-		&queue.LockFree{},
-		&queue.MuxRing[any]{},
+		// &queue.LockFree{},
+		// &queue.MuxRing[any]{},
 		&queue.Type[any]{},
+		&MuxRing[any]{},
 	}
 
 	for _, q := range arrQueue {
@@ -73,8 +126,8 @@ func TestAutoInit(t *testing.T) {
 		if !q.Push("value") {
 			t.Fatal("Push() 无法自动初始化.")
 		}
-		if q.Len() != 1 || q.Cap() != defaultCap || q.Empty() {
-			t.Fatalf("Push自动初始化后出错.len:%v!=1,cap:%v!=%v,empty:%v", q.Len(), q.Cap(), defaultCap, q.Empty())
+		if q.Len() != 1 || q.Cap() != DefaultCap || q.Empty() {
+			t.Fatalf("Push自动初始化后出错.len:%v!=1,cap:%v!=%v,empty:%v", q.Len(), q.Cap(), DefaultCap, q.Empty())
 		}
 	})
 }
@@ -87,8 +140,8 @@ func TestInit(t *testing.T) {
 		wantCap int
 	}{
 		{name: "正常初始化", cap: 5, wantCap: 5},
-		{name: "初始化为0", cap: 0, wantCap: defaultCap},
-		{name: "初始化为负数", cap: -1, wantCap: defaultCap},
+		{name: "初始化为0", cap: 0, wantCap: DefaultCap},
+		{name: "初始化为负数", cap: -1, wantCap: DefaultCap},
 		{name: "初始化为2的幂次减1", cap: testShortCap, wantCap: testShortCap},
 		{name: "初始化为2的幂次", cap: testCap + 1, wantCap: testCap + 1},
 	}
@@ -168,7 +221,7 @@ func TestBatchUnInit(t *testing.T) {
 		if n != len(arr) || err != nil {
 			t.Fatalf("未初始化 BatchPush() = %v, want %v", n, len(arr))
 		}
-		if q.Len() != len(arr) || q.Empty() || q.Cap() != defaultCap {
+		if q.Len() != len(arr) || q.Empty() || q.Cap() != DefaultCap {
 			t.Fatalf("未初始化 BatchPush后, Len = %v, want %v,empty:%v,cap:%v", q.Len(), len(arr), q.Empty(), q.Cap())
 		}
 	})
@@ -534,42 +587,4 @@ func pushPopBatchConcurrent(t *testing.T, q Interface) {
 	// 	}
 	// 	return true
 	// })
-}
-
-func TestPushAll(t *testing.T) {
-	const queueCap = 8
-	var q queue.LockFree
-	q.Init(queueCap)
-
-	// 测试1: 基本批量推送和弹出
-	testData := []any{1, 2, 3, 4, 5}
-	pushed, err := q.PushAll(testData...)
-	if pushed != len(testData) || err != nil {
-		t.Errorf("测试1: Expected to push %d items, but pushed %d,err:%v", len(testData), pushed, err)
-	}
-
-	testData = []any{6, 7, 8, 9, 10}
-	pushed, err = q.PushAll(testData...)
-	if pushed > 0 || err == nil {
-		t.Errorf("测试1: Expected to push 0 items, but pushed %d,err:%v", pushed, err)
-	}
-	testData = []any{6, 7, 8}
-	pushed, err = q.PushAll(testData...)
-	if pushed != len(testData) || err != nil {
-		t.Errorf("测试1: Expected to push %d items, but pushed %d,err:%v", len(testData), pushed, err)
-	}
-
-	// 批量弹出
-	popped := q.BatchPop(10)
-	actual := len(popped)
-	if actual != 8 {
-		t.Errorf("测试1: Expected to pop 8 items, but popped %d", actual)
-	}
-
-	// 验证数据一致性
-	for i := 0; i < 8; i++ {
-		if popped[i] != i+1 {
-			t.Errorf("测试1: Expected %v, got %v", i+1, popped[i])
-		}
-	}
 }

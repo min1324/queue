@@ -7,71 +7,7 @@ import (
 	"unsafe"
 )
 
-// use for slice
-const (
-	/*
-		1<< 20~28
-		1048576		20
-		2097152		21
-		4194304		22
-		8388608		23
-		16777216	24
-		33554432	25
-		67108864	26
-		134217728	27
-		268435456	28
-	*/
-
-	// DefaultCap 是未提供容量时的默认队列容量。
-	// 选择2的幂次是为了高效的取模运算。
-	DefaultCap = 1 << 8 // 256
-
-	// MaxCap 是队列的最大容量。
-	MaxCap = 1<<32 - 1 // ^uint64(0) >> 2
-)
-
-// Interface use in stack,queue testing
-type Interface interface {
-	Queue
-
-	BatchPush(val ...any) (int, error)
-	BatchPop(count int) []any
-	Head() (value any, ok bool)
-	Tail() (value any, ok bool)
-	Full() bool
-	Empty() bool
-	Clean()
-	All() []any
-}
-
-// Queue 定义了带有容量管理的无锁队列接口。
-// 它扩展了基本的 Interface 接口，增加了查询和管理队列容量与长度的方法。
-type Queue interface {
-	// Push 将值添加到队列的头部（写入位置）。
-	// 成功添加返回 true，队列已满返回 false。
-	// 此操作是无锁的，可安全并发使用。
-	Push(value any) bool
-
-	// Pop 从队列的尾部（读取位置）移除并返回元素。
-	// 成功返回值和 true，队列为空返回 nil 和 false。
-	// 此操作是无锁的，可安全并发使用。
-	Pop() (value any, ok bool)
-
-	// Cap 返回队列的容量（最多可容纳的元素数量）。
-	// 如果队列未初始化，返回 0。
-	Cap() int
-
-	// Len 返回队列中当前的元素数量。
-	// 注意：在并发访问下，此值可能是近似值。
-	// 负数结果会被钳制为 0。
-	Len() int
-
-	// Init 使用指定容量初始化队列。
-	// 此方法只能调用一次，后续调用无效。
-	// 如果 cap < 1，将使用默认容量（256）。
-	// 如果未显式调用，将在首次 Push 操作时自动调用。
-	Init(cap int)
-}
+var errMuxRingFull error = errors.New("MuxRing[T any]: queue full")
 
 // kfifo 返回 2^n-1，其中 2^n >= u，用于环形缓冲区的取模计算。
 // 此位操作技术将值向上取整到下一个2的幂次减1，
@@ -93,39 +29,20 @@ func kfifo(u uint64) uint64 {
 	return u
 }
 
-// entry queue element
-type entry struct {
-	use   atomic.Bool
-	value any
+// NewRing 创建一个双锁环形队列.
+func NewRing[T any](cap int) *MuxRing[T] {
+	var q MuxRing[T]
+	q.Init(cap)
+	return &q
 }
 
-func (n *entry) load() (any, bool) {
-	if n.use.Load() {
-		return n.value, true
-	}
-	return nil, false
-}
+// MuxRing[T any] 双锁环形队列.
+type MuxRing[T any] struct {
+	// 如果同时获取push和pop锁，必须先push后pop
+	pushMux sync.Mutex   // 控制Push操作
+	popMux  sync.RWMutex // 控制Pop操作
 
-func (n *entry) store(i any) {
-	n.value = i
-	n.use.Store(true)
-}
-
-func (n *entry) free() {
-	n.value = nil
-	n.use.Store(false)
-}
-
-var errMuxRingFull error = errors.New("MuxRing: queue full")
-
-// 双锁环形队列，可以并发Push和Pop
-type MuxRing struct {
-	once sync.Once
-
-	inMux  sync.Mutex // 控制Push操作
-	outMux sync.Mutex // 控制Pop操作
-
-	cap  uint64 // 队列容量
+	cap  uint64 // 队列容量,为0时表示未初始化
 	mask uint64 // 2^n-1 > cap
 
 	tail atomic.Uint64 // 指向下次取出数据的位置:tail&mask
@@ -136,56 +53,77 @@ type MuxRing struct {
 	// 容量为2^n，其中 n 是大于 cap 的最小正整数。
 	//
 	// tail == head+cap 表示队列已满，head == tail 表示队列为空。
-	data []entry
+	data []muxEntry[T]
+}
+
+// 统一获取槽位，以防越界
+func (q *MuxRing[T]) slot(i uint64) *muxEntry[T] {
+	return &q.data[i&q.mask]
+}
+
+func (q *MuxRing[T]) isInit() bool {
+	return q.cap > 0
 }
 
 // 必须在锁里面调用
-func (q *MuxRing) initInLock(cap int) {
+func (q *MuxRing[T]) initInLock(cap int) {
 	if cap < 1 {
 		cap = DefaultCap
 	}
-	if uint64(cap) > MaxCap {
-		panic("MuxRing: queue capacity overflow")
+	if cap > MaxCap {
+		cap = MaxCap
 	}
 	q.mask = kfifo(uint64(cap))
 	q.head.Store(0)
 	q.tail.Store(0)
-	q.data = make([]entry, q.mask+1)
+	q.data = make([]muxEntry[T], q.mask+1)
+
+	// cap必须最后写入
 	q.cap = uint64(cap)
 }
 
-func (q *MuxRing) Init(cap int) {
-	q.inMux.Lock()
-	defer q.inMux.Unlock()
+// Init 初始化队列，cap为0时使用默认值DefaultCap，cap大于MaxCap时使用MaxCap.
+// 如果队列已经初始化，则不做任何操作.
+func (q *MuxRing[T]) Init(cap int) {
+	if q.isInit() {
+		return
+	}
+	q.pushMux.Lock()
+	defer q.pushMux.Unlock()
 	if q.data == nil {
 		q.initInLock(cap)
 	}
 }
 
-func (q *MuxRing) Len() int {
+// Len 返回队列中元素个数.
+func (q *MuxRing[T]) Len() int {
 	tail := q.tail.Load()
 	head := q.head.Load()
 	return int(tail - head)
 }
 
-func (q *MuxRing) Cap() int {
+// Cap 返回队列容量.
+func (q *MuxRing[T]) Cap() int {
 	return int(q.cap)
 }
 
-func (q *MuxRing) Empty() bool {
-	return q.tail.Load() == q.head.Load()
+// Empty 返回队列是否为空.
+func (q *MuxRing[T]) Empty() bool {
+	return q.Len() == 0
 }
 
-func (q *MuxRing) Full() bool {
-	return q.tail.Load() == q.head.Load()+q.cap
+// Full 返回队列是否已满.
+func (q *MuxRing[T]) Full() bool {
+	return q.Len() == q.Cap()
 }
 
-func (q *MuxRing) Push(val any) bool {
+// Push 向队列尾部添加一个元素.
+func (q *MuxRing[T]) Push(val T) bool {
 	if q.Full() && q.cap > 0 {
 		return false
 	}
-	q.inMux.Lock()
-	defer q.inMux.Unlock()
+	q.pushMux.Lock()
+	defer q.pushMux.Unlock()
 	if q.data == nil {
 		q.initInLock(DefaultCap)
 	}
@@ -194,175 +132,168 @@ func (q *MuxRing) Push(val any) bool {
 	if tail-head >= q.cap {
 		return false
 	}
+	// 先增tail，再写入数据,提高pop的并发性
 	q.tail.Add(1)
-	slot := &q.data[tail&q.mask]
-	slot.store(val)
+	q.slot(tail).store(val)
 	return true
 }
 
-func (q *MuxRing) Pop() (val any, ok bool) {
+// Pop 从队列取出队头元素.
+func (q *MuxRing[T]) Pop() (val T, ok bool) {
 	if q.Empty() {
-		return nil, false
+		return val, false
 	}
-	q.outMux.Lock()
-	defer q.outMux.Unlock()
+	q.popMux.Lock()
+	defer q.popMux.Unlock()
 	tail := q.tail.Load()
 	head := q.head.Load()
 	if tail == head {
-		return nil, false
-	}
-	slot := &q.data[head&q.mask]
-	if !slot.use.Load() {
-		// 还没写入完成
 		return val, false
 	}
-	val, ok = slot.load()
-	slot.free()
-	q.head.Add(1)
+	// 如果并发push还没完成写入数据，LoadAndDelete返回nil,false
+	// 所以 push 先增tail，再写入数据是安全的.
+	// 只有 push 完成写入数据，pop 才能成功删除数据.
+	val, ok = q.slot(head).LoadAndDelete()
+	if ok {
+		q.head.Add(1)
+	}
 	return val, ok
 }
 
-func (q *MuxRing) BatchPush(val ...any) (int, error) {
+// BatchPush 向队列尾部添加多个元素.非全量写入时，返回实际写入的元素个数.
+func (q *MuxRing[T]) BatchPush(val ...T) (int, error) {
 	if len(val) < 1 {
 		return 0, nil
 	}
-	q.inMux.Lock()
-	defer q.inMux.Unlock()
+	if q.Full() && q.Cap() > 0 {
+		return 0, errMuxRingFull
+	}
+	q.pushMux.Lock()
+	defer q.pushMux.Unlock()
 	if q.data == nil {
 		q.initInLock(DefaultCap)
 	}
-
-	tail := q.tail.Load()
-	head := q.head.Load()
-
-	availbale := int(q.cap - (tail - head))
-	if availbale < 0 {
+	if q.Full() { // 修复: 队列已满
 		return 0, errMuxRingFull
 	}
+	availbale := int(q.Cap() - q.Len())
 	if availbale > len(val) {
 		availbale = len(val)
 	}
+	// 先更新tail，再写入数据,提高pop的并发性
+	// 先增tail, 并发 pop 读到 tail,由于 push 还没完成写入数据，
+	// pop中LoadAndDelete返回nil,false，所以 push 先增tail，再写入数据是安全的.
+	tail := q.tail.Load()
 	q.tail.Add(uint64(availbale))
-	mask := q.mask
 	for i := 0; i < availbale; i++ {
-		slot := &q.data[(tail+uint64(i))&mask]
-		slot.store(val[i])
+		q.slot(tail + uint64(i)).store(val[i])
 	}
 	return availbale, nil
 }
 
-func (q *MuxRing) BatchPop(count int) []any {
+// BatchPop 从队列取出队头多个元素.
+// count是期望取出的元素个数，实际取出的元素个数可能小于count.
+func (q *MuxRing[T]) BatchPop(count int) []T {
 	if count < 1 || q.Empty() {
 		return nil
 	}
-	q.outMux.Lock()
-	defer q.outMux.Unlock()
-	tail := q.tail.Load()
-	head := q.head.Load()
-	availbale := int(tail - head)
-	if availbale < 1 {
+	q.popMux.Lock()
+	defer q.popMux.Unlock()
+	if q.Empty() {
 		return nil
 	}
+	availbale := q.Len()
 	if availbale > count {
 		availbale = count
 	}
-	actual := 0
-	result := make([]any, availbale)
-	mask := q.mask
+	head := q.head.Load()
+	result := make([]T, 0, availbale)
 	for i := 0; i < availbale; i++ {
-		slot := &q.data[(head+uint64(i))&mask]
-		v, ok := slot.load()
+		v, ok := q.slot(head + uint64(i)).LoadAndDelete()
 		if !ok {
-			// slot is nil, maybe other goroutine is pop it.
-			// or pusher is push it.
-			break
+			break // 遇到未就绪数据，终止
 		}
-		slot.free()
-		result[i] = v
-		actual++
+		result = append(result, v)
 	}
-	q.head.Add(uint64(actual))
-	result = result[:actual]
+	q.head.Add(uint64(len(result)))
 	return result
 }
 
-func (q *MuxRing) Head() (val any, ok bool) {
+// Head 返回队列头元素，不删除.
+func (q *MuxRing[T]) Head() (val T, ok bool) {
 	if q.Empty() {
-		return nil, false
+		return val, false
 	}
-	q.outMux.Lock()
-	defer q.outMux.Unlock()
+	q.popMux.RLock()
+	defer q.popMux.RUnlock()
 	tail := q.tail.Load()
 	head := q.head.Load()
 	if tail == head {
-		return nil, false
+		return val, false
 	}
-	slot := &q.data[head&q.mask]
-	val, ok = slot.load()
-	return val, true
+	return q.slot(head).load()
+
 }
 
-func (q *MuxRing) Tail() (val any, ok bool) {
+// Tail 返回队列尾元素，不删除.
+func (q *MuxRing[T]) Tail() (val T, ok bool) {
 	if q.Empty() {
-		return nil, false
+		return val, false
 	}
-	q.outMux.Lock()
-	defer q.outMux.Unlock()
+	q.popMux.RLock()
+	defer q.popMux.RUnlock()
 	tail := q.tail.Load()
 	head := q.head.Load()
 	if tail == head {
-		return nil, false
+		return val, false
 	}
-	slot := &q.data[(tail-1)&q.mask]
-	val, ok = slot.load()
-	return val, true
+	return q.slot(tail - 1).load()
 }
 
-func (q *MuxRing) All() []any {
+// All 返回队列所有元素，不删除.
+func (q *MuxRing[T]) All() []T {
 	if q.Empty() {
 		return nil
 	}
-	q.outMux.Lock()
-	defer q.outMux.Unlock()
+	q.popMux.Lock()
+	defer q.popMux.Unlock()
 	tail := q.tail.Load()
 	head := q.head.Load()
-	mask := q.mask
 	if tail == head {
 		return nil
 	}
 
-	var result = make([]any, q.cap)
-	actual := 0
+	var result = make([]T, 0, int(tail-head))
 	for i := head; i < tail; i++ {
-		slot := &q.data[i&mask]
-		v, ok := slot.load()
+		v, ok := q.slot(i).load()
 		if !ok {
-			break
+			break // 遇到未就绪数据，终止
 		}
-		result[i-head] = v
-		actual++
+		result = append(result, v)
 	}
-	result = result[:actual]
 	return result
 }
 
-func (q *MuxRing) Clean() {
+// Clean 清空队列。
+func (q *MuxRing[T]) Clean() {
 	if q.Empty() {
 		return
 	}
-	unlock := lockBoth(&q.inMux, &q.outMux)
+	unlock := lockBoth(&q.pushMux, &q.popMux)
 	defer unlock()
 
+	head := q.head.Load()
 	tail := q.tail.Load()
 	// tail == head+cap 表示队列已满，head == tail 表示队列为空。
 	q.head.Store(tail)
-	q.data = make([]entry, q.mask+1)
+	for i := head; i < tail; i++ {
+		q.slot(i).delete()
+	}
 }
 
-func lockBoth(a, b *sync.Mutex) (unlock func()) {
-	ptrA := uintptr(unsafe.Pointer(a))
-	ptrB := uintptr(unsafe.Pointer(b))
-	if ptrA < ptrB {
+// 根据地址大小顺序加锁，防止死锁
+func lockBoth(a, b sync.Locker) (unlock func()) {
+	if uintptr(unsafe.Pointer(&a)) < uintptr(unsafe.Pointer(&b)) {
 		a.Lock()
 		b.Lock()
 		return func() {
@@ -376,4 +307,65 @@ func lockBoth(a, b *sync.Mutex) (unlock func()) {
 		a.Unlock()
 		b.Unlock()
 	}
+}
+
+// func (q *MuxRing[T]) Peek(index int) (val T, ok bool) {
+// 	if q.Empty() {
+// 		return val, false
+// 	}
+// 	q.popMux.RLock()
+// 	defer q.popMux.RUnlock()
+// 	tail := q.tail.Load()
+// 	head := q.head.Load()
+// 	if tail == head {
+// 		return val, false
+// 	}
+// 	if index < 0 || index >= int(tail-head) {
+// 		return val, false
+// 	}
+// 	slot := &q.data[(head+uint64(index))&q.mask]
+// 	if !slot.isUsed() {
+// 		return val, false
+// 	}
+// 	val = slot.load()
+// 	return val, true
+// }
+
+type muxEntry[T any] struct {
+	_ [8]byte
+	// 是否被使用
+	// 读操作必须先判断是否被使用，然后再读取
+	// 写操作必须先写数据，然后才设置被使用
+	use  atomic.Bool
+	data T
+}
+
+func (l *muxEntry[T]) load() (val T, loaded bool) {
+	loaded = l.use.Load()
+	if loaded {
+		val = l.data
+	}
+	return val, true
+}
+
+func (l *muxEntry[T]) store(val T) {
+	l.data = val
+	l.use.Store(true)
+}
+
+func (l *muxEntry[T]) delete() {
+	var zero T
+	l.data = zero
+	l.use.Store(false)
+}
+
+func (l *muxEntry[T]) LoadAndDelete() (val T, loaded bool) {
+	if !l.use.Load() {
+		return val, false
+	}
+	var zero T
+	val = l.data
+	l.data = zero
+	l.use.Store(false)
+	return val, true
 }
