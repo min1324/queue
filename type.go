@@ -313,35 +313,35 @@ func (q *Type[T]) BatchPop(count int) []T {
 
 // Head 返回队列头元素，不删除.
 func (q *Type[T]) Head() (val T, ok bool) {
-	tail := q.tail.Load()
-	head := q.head.Load()
-	if head == tail {
-		var zero T
-		return zero, false // 队列为空。
+	for {
+		tail := q.tail.Load()
+		head := q.head.Load()
+		if head == tail {
+			var zero T
+			return zero, false // 队列为空。
+		}
+		slot := q.slot(head)
+		if slot.getPos() == head+1 {
+			return slot.value, true
+		}
 	}
-	slot := q.slot(head)
-	if slot.getPos() == head+1 {
-		return slot.value, true
-	}
-	var zero T
-	return zero, false
 }
 
 // Tail 返回队列尾元素，不删除.
 func (q *Type[T]) Tail() (val T, ok bool) {
-	tail := q.tail.Load()
-	head := q.head.Load()
-	if head == tail {
-		var zero T
-		return zero, false // 队列为空。
+	for {
+		tail := q.tail.Load()
+		head := q.head.Load()
+		if head == tail {
+			var zero T
+			return zero, false // 队列为空。
+		}
+		lastPos := tail - 1
+		slot := q.slot(lastPos)
+		if slot.getPos() == lastPos+1 {
+			return slot.value, true
+		}
 	}
-	lastPos := tail - 1
-	slot := q.slot(lastPos)
-	if slot.getPos() == lastPos+1 {
-		return slot.value, true
-	}
-	var zero T
-	return zero, false
 }
 
 // All 返回队列所有元素，并发读写影响性能,仅用于测试。
